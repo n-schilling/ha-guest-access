@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-01
+
 ### Added
 
 - More events, so automations decide for themselves what matters. A guest's events: `returned` (back within the grace time), `resumed` (back after a restart or reload within the resume time), `visit_ended` (a visit is over for good, with arrival, end, minutes, reason and whether it went into the visit log), `approval_started` (a time window opened), `guest_added`, `guest_changed` (with the fields changed, not their content) and `guest_deleted` (on "Guest activity", after the events of a visit the deletion ends). "Room violation" fires `closed` when a door that raised `opened` closes again during the same lock.
