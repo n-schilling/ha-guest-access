@@ -238,7 +238,11 @@ async def test_approval_change_names_admin(
     hass_ws_client: WebSocketGenerator,
     hass_admin_user: MockUser,
 ) -> None:
-    """Who changed or locked an approval is in the event and its context."""
+    """Who changed or locked an approval is in the event; its context descends from the change.
+
+    The context carries no user: the activity page would show the user in place of the
+    sentence of Guest Access, which names the administrator itself.
+    """
     client = await hass_ws_client(hass)
     await client.send_json_auto_id({"type": "guest_access/lock_guest", "guest_id": "anna"})
     assert (await client.receive_json())["success"]
@@ -249,7 +253,8 @@ async def test_approval_change_names_admin(
     assert activity.attributes["kind"] == "off"
     assert activity.attributes["reason"] == "changed"
     assert activity.attributes["by"] == hass_admin_user.name
-    assert activity.context.user_id == hass_admin_user.id
+    assert activity.context.user_id is None
+    assert activity.context.parent_id is not None
 
 
 async def test_visit_log_on_page(

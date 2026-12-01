@@ -30,13 +30,15 @@ from custom_components.guest_access.const import (
     TITLE,
 )
 from custom_components.guest_access.engine import GuestEngine
-from custom_components.guest_access.model import AccessData, Approval, ApprovalKind
+from custom_components.guest_access.model import AccessData, Approval, ApprovalKind, Guest, Window
 
 from .conftest import DOOR, RESIDENT, TRACKER
 
 ACTIVITY = "event.guest_anna_activity"
 GUEST_ACTIVITY = "event.guest_access_guest_activity"
 VIOLATION = "event.guest_access_room_violation"
+ROOM_LOCK = "event.guest_access_room_lock"
+REACHABILITY = "event.guest_access_reachability"
 GUESTS_HOME = "binary_sensor.guest_access_guests_home"
 # What Home Assistant adds to every event entity; the rest is the event data
 EVENT_BASE = {"event_type", "event_types", "friendly_name"}
@@ -88,6 +90,8 @@ async def test_entities(hass: HomeAssistant, entry: MockConfigEntry, bedroom: st
         ),
         "event.guest_access_guest_activity": (f"{hub}_guest_activity", "guest_activity", True),
         "event.guest_access_room_violation": (f"{hub}_room_violation", "room_violation", True),
+        "event.guest_access_room_lock": (f"{hub}_room_lock", "room_lock", True),
+        "event.guest_access_reachability": (f"{hub}_reachability", "reachability", True),
         "binary_sensor.guest_access_bedroom_locked": (
             f"{hub}_room_locked_{bedroom}",
             "room_locked",
@@ -127,18 +131,31 @@ async def test_entities(hass: HomeAssistant, entry: MockConfigEntry, bedroom: st
     assert activity is not None
     assert activity.attributes["event_types"] == [
         "arrived",
+        "returned",
+        "resumed",
         "left",
+        "visit_ended",
         "time_up",
         "approval_expired",
+        "approval_started",
         "approval_changed",
         "arrived_not_approved",
+        "guest_added",
+        "guest_changed",
+        "guest_deleted",
     ]
     guest_activity = hass.states.get(GUEST_ACTIVITY)
     assert guest_activity is not None
     assert guest_activity.attributes["event_types"] == activity.attributes["event_types"]
     violation = hass.states.get(VIOLATION)
     assert violation is not None
-    assert violation.attributes["event_types"] == ["opened"]
+    assert violation.attributes["event_types"] == ["opened", "closed"]
+    room_lock = hass.states.get("event.guest_access_room_lock")
+    assert room_lock is not None
+    assert room_lock.attributes["event_types"] == ["started", "ended", "open_at_start"]
+    reachability = hass.states.get("event.guest_access_reachability")
+    assert reachability is not None
+    assert reachability.attributes["event_types"] == ["unreachable", "reachable"]
 
 
 async def test_guest_events(
@@ -152,7 +169,7 @@ async def test_guest_events(
     assert ends is not None
     assert _event(hass, ACTIVITY) == (
         "arrived",
-        {"visit_ends": ends.replace(microsecond=0).isoformat()},
+        {"visit_ends": ends.replace(microsecond=0).isoformat(), "trackers": [TRACKER]},
     )
     assert _event(hass, GUEST_ACTIVITY) == _with_guest(_event(hass, ACTIVITY))
 
@@ -186,22 +203,130 @@ async def test_guest_events(
     await hass.async_block_till_done()
     assert _event(hass, ACTIVITY) == (
         "approval_expired",
-        {"kind": "until", "until": until.isoformat(), "windows": []},
+        {"kind": "until", "until": until.isoformat(), "windows": [], "counting": True},
     )
     assert _event(hass, GUEST_ACTIVITY) == _with_guest(_event(hass, ACTIVITY))
 
     hass.states.async_set(TRACKER, "not_home")
     await hass.async_block_till_done()
-    assert _event(hass, ACTIVITY) == ("left", {})
+    assert _event(hass, ACTIVITY) == ("left", {"reason": "away"})
     assert _event(hass, GUEST_ACTIVITY) == _with_guest(_event(hass, ACTIVITY))
 
     hass.states.async_set(TRACKER, "home")
     await hass.async_block_till_done()
     assert _event(hass, ACTIVITY) == (
         "arrived_not_approved",
-        {"kind": "until", "until": until.isoformat(), "windows": []},
+        {"kind": "until", "until": until.isoformat(), "windows": [], "trackers": [TRACKER]},
     )
     assert _event(hass, GUEST_ACTIVITY) == _with_guest(_event(hass, ACTIVITY))
+
+
+async def test_visit_events(
+    hass: HomeAssistant, entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """Back within the grace time, back after a restart, and the end of a visit."""
+    engine = _engine(entry)
+    hass.states.async_set(TRACKER, "home")
+    await hass.async_block_till_done()
+    presence = engine.data.presence_of("anna")
+    arrived, ends = presence.arrived, presence.visit_ends
+    assert arrived is not None
+    assert ends is not None
+    hass.states.async_set(TRACKER, "not_home")
+    await hass.async_block_till_done()
+    hass.states.async_set(TRACKER, "home")
+    await hass.async_block_till_done()
+    assert _event(hass, ACTIVITY) == (
+        "returned",
+        {"visit_ends": ends.replace(microsecond=0).isoformat(), "trackers": [TRACKER]},
+    )
+    assert _event(hass, GUEST_ACTIVITY) == _with_guest(_event(hass, ACTIVITY))
+
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert _event(hass, ACTIVITY) == (
+        "resumed",
+        {"visit_ends": ends.replace(microsecond=0).isoformat(), "trackers": [TRACKER]},
+    )
+    assert _event(hass, GUEST_ACTIVITY) == _with_guest(_event(hass, ACTIVITY))
+
+    engine = _engine(entry)
+    freezer.tick(timedelta(minutes=30))
+    hass.states.async_set(TRACKER, "not_home")
+    await hass.async_block_till_done()
+    left = dt_util.utcnow()
+    freezer.tick(timedelta(minutes=16))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert _event(hass, ACTIVITY) == (
+        "visit_ended",
+        {
+            "arrived": arrived.replace(microsecond=0).isoformat(),
+            "ended": left.replace(microsecond=0).isoformat(),
+            "minutes": 30,
+            "reason": "away",
+            "logged": False,
+        },
+    )
+    assert _event(hass, GUEST_ACTIVITY) == _with_guest(_event(hass, ACTIVITY))
+
+
+async def test_approval_started_event(
+    hass: HomeAssistant, entry: MockConfigEntry, freezer: FrozenDateTimeFactory
+) -> None:
+    """A time window that opens, the guest away: approval_started, not counting."""
+    engine = _engine(entry)
+    now = dt_util.as_local(dt_util.utcnow())
+    start = (now + timedelta(minutes=10)).replace(second=0, microsecond=0)
+    end = start + timedelta(hours=1)
+    window = Window(frozenset(range(7)), start.time(), end.time())
+    approval = Approval(ApprovalKind.PERMANENT, None, (window,))
+    engine.async_save_guest(replace(engine.data.guests["anna"], approval=approval))
+    await hass.async_block_till_done()
+    freezer.move_to(start + timedelta(seconds=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert _event(hass, ACTIVITY) == (
+        "approval_started",
+        {**approval.as_dict(), "counting": False},
+    )
+    assert _event(hass, GUEST_ACTIVITY) == _with_guest(_event(hass, ACTIVITY))
+    freezer.move_to(end + timedelta(seconds=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert _event(hass, ACTIVITY) == (
+        "approval_expired",
+        {**approval.as_dict(), "counting": False},
+    )
+
+
+async def test_guest_admin_events(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    """A guest added, changed and deleted by an administrator."""
+    engine = _engine(entry)
+    ben = Guest("ben", "Ben", ("device_tracker.ben",), Approval(ApprovalKind.PERMANENT))
+    engine.async_save_guest(ben, None, "Admin")
+    await hass.async_block_till_done()
+    ben_activity = "event.guest_ben_activity"
+    assert _event(hass, ben_activity) == (
+        "guest_added",
+        {"kind": "permanent", "until": None, "windows": [], "by": "Admin"},
+    )
+    engine.async_save_guest(replace(ben, rooms=(), grace_minutes=30, note="x"), None, "Admin")
+    await hass.async_block_till_done()
+    assert _event(hass, ben_activity) == (
+        "guest_changed",
+        {"changed": ["grace_minutes", "note"], "by": "Admin"},
+    )
+    assert _event(hass, GUEST_ACTIVITY) == (
+        "guest_changed",
+        {"guest": "Ben", "guest_id": "ben", "changed": ["grace_minutes", "note"], "by": "Admin"},
+    )
+    engine.async_delete_guest("ben", None, "Admin")
+    await hass.async_block_till_done()
+    assert _event(hass, GUEST_ACTIVITY) == (
+        "guest_deleted",
+        {"guest": "Ben", "guest_id": "ben", "by": "Admin"},
+    )
 
 
 async def test_visit_over_event(
@@ -224,6 +349,43 @@ async def test_visit_over_event(
         {"kind": "off", "until": None, "windows": [], "reason": "visit_over", "by": None},
     )
     assert _event(hass, GUEST_ACTIVITY) == _with_guest(_event(hass, ACTIVITY))
+
+
+async def test_hub_events(hass: HomeAssistant, entry: MockConfigEntry, bedroom: str) -> None:
+    """Room lock, a door that closes again, and what Guest Access cannot see."""
+    hass.states.async_set(TRACKER, "home")
+    await hass.async_block_till_done()
+    assert _event(hass, ROOM_LOCK) == (
+        "started",
+        {"guests": ["Anna"], "locked_rooms": ["Bedroom"], "free_rooms": [], "open_at_start": []},
+    )
+    hass.states.async_set(DOOR, "on")
+    hass.states.async_set(DOOR, "off")
+    await hass.async_block_till_done()
+    assert _event(hass, VIOLATION) == (
+        "closed",
+        {"area_id": bedroom, "area": "Bedroom", "door": DOOR, "guests": ["Anna"]},
+    )
+    hass.states.async_set(RESIDENT, "home")
+    await hass.async_block_till_done()
+    assert _event(hass, ROOM_LOCK) == ("ended", {"reason": "resident_home"})
+    hass.states.async_set(DOOR, "on")
+    hass.states.async_set(RESIDENT, "not_home")
+    await hass.async_block_till_done()
+    assert _event(hass, ROOM_LOCK) == (
+        "open_at_start",
+        {"area_id": bedroom, "area": "Bedroom", "doors": [DOOR]},
+    )
+    hass.states.async_set(TRACKER, "not_home")
+    await hass.async_block_till_done()
+    hass.states.async_set(TRACKER, "home")
+    await hass.async_block_till_done()
+    hass.states.async_set(DOOR, "unavailable")
+    await hass.async_block_till_done()
+    assert _event(hass, REACHABILITY) == ("unreachable", {"entity_id": DOOR, "kind": "door"})
+    hass.states.async_set(DOOR, "off")
+    await hass.async_block_till_done()
+    assert _event(hass, REACHABILITY) == ("reachable", {"entity_id": DOOR, "kind": "door"})
 
 
 async def test_room_violation_and_summary(
@@ -324,6 +486,8 @@ STORED_V1: dict[str, Any] = {
             "time_up": False,
             "approval_expired": False,
             "unapproved": False,
+            # Added in 0.10.0: whether the approval let the guest count at the last evaluation
+            "approval_valid": True,
         }
     },
     "lock": {"active": True, "exempt": ["kitchen"]},
@@ -380,6 +544,16 @@ def test_store_before_restart_time() -> None:
     }
     data = AccessData.from_dict({**STORED_V1, "presence": presence})
     assert data.presence["0123456789abcdef0123456789abcdef"].restarted is None
+
+
+def test_store_before_approval_valid() -> None:
+    """A store written before 0.10.0 reads without the last validity: no event for it."""
+    presence = {
+        guest_id: {key: value for key, value in fields.items() if key != "approval_valid"}
+        for guest_id, fields in STORED_V1["presence"].items()
+    }
+    data = AccessData.from_dict({**STORED_V1, "presence": presence})
+    assert data.presence["0123456789abcdef0123456789abcdef"].approval_valid is None
 
 
 async def test_photo_interface(

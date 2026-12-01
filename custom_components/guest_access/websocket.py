@@ -199,7 +199,7 @@ def ws_delete_guest(hass: HomeAssistant, connection: ActiveConnection, msg: dict
     if engine.guest(msg["guest_id"]) is None:
         connection.send_error(msg["id"], ERR_NOT_FOUND, f"no guest {msg['guest_id']}")
         return
-    engine.async_delete_guest(msg["guest_id"])
+    engine.async_delete_guest(msg["guest_id"], connection.context(msg), connection.user.name)
     connection.send_result(msg["id"])
 
 

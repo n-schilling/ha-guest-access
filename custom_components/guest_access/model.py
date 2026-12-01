@@ -376,6 +376,9 @@ class Presence:
     restarted: datetime | None = None
     # Home without an approval that lets the guest count, raised already
     unapproved: bool = False
+    # Whether the approval let the guest count at the last evaluation; None
+    # before the first, so a change by time raises an event exactly once
+    approval_valid: bool | None = None
 
     def end_visit(self) -> None:
         """Forget the visit."""
@@ -399,6 +402,7 @@ class Presence:
             "time_up": self.time_up,
             "approval_expired": self.approval_expired,
             "unapproved": self.unapproved,
+            "approval_valid": self.approval_valid,
         }
 
     @classmethod
@@ -414,6 +418,9 @@ class Presence:
             time_up=bool(data.get("time_up", False)),
             approval_expired=bool(data.get("approval_expired", False)),
             unapproved=bool(data.get("unapproved", False)),
+            approval_valid=(
+                None if data.get("approval_valid") is None else bool(data["approval_valid"])
+            ),
         )
 
 

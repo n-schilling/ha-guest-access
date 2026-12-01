@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- More events, so automations decide for themselves what matters. A guest's events: `returned` (back within the grace time), `resumed` (back after a restart or reload within the resume time), `visit_ended` (a visit is over for good, with arrival, end, minutes, reason and whether it went into the visit log), `approval_started` (a time window opened), `guest_added`, `guest_changed` (with the fields changed, not their content) and `guest_deleted` (on "Guest activity", after the events of a visit the deletion ends). "Room violation" fires `closed` when a door that raised `opened` closes again during the same lock.
+- The event entity "Room lock" with `started`, `ended` (reason `resident_home` or `no_guests`) and `open_at_start` for each room the lock leaves free because a door was open.
+- The event entity "Reachability" with `unreachable` and `reachable` for each tracker, resident or door contact.
+- Details on Home Assistant's activity page: each event also goes to the event bus as `guest_access_activity`, and its entry on the activity page shows one sentence as its cause, in German or English, for example "Via Anna arrived without a valid approval (locked) and does not count as home (seen by Anna's phone)".
+- `arrived`, `returned`, `resumed` and `arrived_not_approved` carry `trackers`: the guest's trackers that are home.
+- A button in the page's header, "Activity in Home Assistant", opens Home Assistant's activity page for the last seven days, filtered to the events of Guest Access; on a guest's page to the events of that guest.
+
+### Changed
+
+- `left` carries a `reason`: `away`, `locked`, `restart` or `deleted`. Locking a guest who is home now raises `left` and `visit_ended` after `approval_changed`; before, only `approval_changed`.
+- `approval_expired` is raised also while the guest is away, when the approval's end passes or a time window closes, and carries `counting`. An automation that took it to mean the guest is home checks `counting`.
+- A new guest raises `guest_added` instead of `approval_changed`.
+- The context of an event no longer carries the administrator's user, so the activity page shows the sentence instead of the user; `by` still names the administrator.
+
 ## [0.9.3] - 2026-11-26
 
 ### Changed

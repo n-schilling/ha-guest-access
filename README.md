@@ -100,7 +100,9 @@ A guest counts while all of these hold:
 2. the time window, if any, contains the current time,
 3. one of the guest's trackers is `home`.
 
-When no tracker is home any more, the guest stops counting at once (`left`). A return within the grace time continues the same visit: its end stays, no new `arrived` is raised. A return later is a new visit with a new end. Locking the guest or an approval that is no longer valid ends the visit as well; so does any change of the approval while the guest is away, the visit ending when the guest left.
+When no tracker is home any more, the guest stops counting at once (`left`). A return within the grace time continues the same visit: its end stays, and `returned` is raised instead of `arrived`. A return later is a new visit with a new end. Once the grace time has passed, or the guest is locked or deleted, the visit is over for good and `visit_ended` says when it began and ended; so does any change of the approval while the guest is away, the visit ending when the guest left.
+
+Guest Access raises an event for every change it notices rather than too few; an automation picks the ones it needs by type and data.
 
 A tracker that comes home while the approval does not let the guest count (off, ended, outside its time windows) makes the guest `not_approved` and raises `arrived_not_approved`, once per arrival.
 
@@ -147,13 +149,14 @@ sequenceDiagram
     T->>GA: phone away (taking out the rubbish)
     GA-->>A: left, counts off
     T->>GA: phone home again after 5 min
-    Note over GA: within the grace time:<br/>same visit, same end, no arrived
-    GA-->>A: counts on
+    Note over GA: within the grace time:<br/>same visit, same end
+    GA-->>A: returned, counts on
     Note over GA: visit time over while home
     GA-->>A: time_up, guest keeps counting
     T->>GA: phone away
     GA-->>A: left, counts off
     Note over GA: grace time over
+    GA-->>A: visit_ended (reason away)
     GA-->>A: approval_changed (reason visit_over), approval off
 ```
 
@@ -165,9 +168,11 @@ If only guests are home, their rooms add up, because an opened door cannot be to
 
 When the visit time of a guest runs out, or the approval ends (its end passes or its time window closes) while the guest is home, the guest keeps counting until they leave or are locked, and the guest's event entity fires `time_up` or `approval_expired`.
 
+An approval that ends or begins by time raises its event whether the guest is home or not: `approval_expired` when its end passes or a time window closes, `approval_started` when a time window opens. The data say with `counting` whether the guest counts at that moment. A change by an administrator raises `approval_changed` instead; `approval_expired` follows only when it gives a guest who counts an approval that does not apply now.
+
 ### Room lock
 
-Rooms are set once on the page: each lockable room is a Home Assistant area with the contacts of its doors (`binary_sensor`), so names follow the area registry. A room with several doors, as a walk-through room or a basement room with a second entrance, gets all of them, and any of them opening counts; a door between two lockable rooms belongs to both and raises a violation for each that is locked. A room that stops being lockable is removed from every guest. The lock starts when guests count and no resident is home, given as a list of `person` entities on the page. A room is locked while its doors are closed, and an opening is a change to open from the last known real state closed (a door opened while its contact was unavailable counts once the contact reports; a contact that returns to a door already open before does not); guests waiting to resume after a restart keep their rooms free unless they were locked; a room with a door open when the lock starts stays free for that visit. The lock ends when a resident comes home or no guest counts any more. Each lockable room has a sensor "<room> locked" that tells whether it is locked and, with its attribute `reason`, why or why not.
+Rooms are set once on the page: each lockable room is a Home Assistant area with the contacts of its doors (`binary_sensor`), so names follow the area registry. A room with several doors, as a walk-through room or a basement room with a second entrance, gets all of them, and any of them opening counts; a door between two lockable rooms belongs to both and raises a violation for each that is locked. A room that stops being lockable is removed from every guest. The lock starts when guests count and no resident is home, given as a list of `person` entities on the page. A room is locked while its doors are closed, and an opening is a change to open from the last known real state closed (a door opened while its contact was unavailable counts once the contact reports; a contact that returns to a door already open before does not); guests waiting to resume after a restart keep their rooms free unless they were locked; a room with a door open when the lock starts stays free for that visit. The lock ends when a resident comes home or no guest counts any more. The event entity "Room lock" fires `started` and `ended` (with the reason), and `open_at_start` for each room that stays free because a door was open; "Room violation" fires `closed` when a door that raised `opened` closes again during the same lock. Each lockable room has a sensor "<room> locked" that tells whether it is locked and, with its attribute `reason`, why or why not.
 
 ```mermaid
 flowchart TD
@@ -194,15 +199,17 @@ Each guest is a device with its entities.
 | Per guest | `sensor` "<guest> visit ends" (timestamp; unknown while the guest does not count or the time is unlimited) | dashboards, time triggers |
 | Per guest | `sensor` "<guest> approval ends" (timestamp: the end of a once or permanent-until approval; unknown without an end) | a reminder before an approval runs out |
 | Per guest | `sensor` "<guest> hours this month" and "<guest> hours last month" (hours of the finished visits of that month from the visit log; unknown without a log; disabled by default, see Privacy) | the hours on a dashboard; last month's to settle them at the start of a month |
-| Per guest | `event` "<guest> activity" with the types `arrived`, `left`, `time_up`, `approval_expired`, `approval_changed` (with `reason` `changed` or `visit_over`, and `by`: the administrator who changed it; the logbook names that user too) and `arrived_not_approved` (a tracker came home while the approval does not let the guest count) | push and log stay in automations |
+| Per guest | `event` "<guest> activity": coming and going (`arrived`, `returned`, `resumed`, `left`, `visit_ended`), expiries (`time_up`, `approval_expired`, `approval_started`), `arrived_not_approved` (a tracker came home while the approval does not let the guest count) and the changes of administrators (`approval_changed`, `guest_added`, `guest_changed`, `guest_deleted`, each with `by`: the administrator; the logbook names that user too); the data per type are under Interface | push and log stay in automations |
 | All guests | `event` "Guest activity": the events of every guest in one entity, with the same types and data plus `guest` (name) and `guest_id` | one trigger for all guests, also for those added later |
 | Only guests | `binary_sensor` "Only guests home" (on while guests count and no resident is home) | anything that should behave differently when guests are alone |
 | Summary | `binary_sensor` "Guests home" (presence) with attributes: guests who count, free rooms, locked rooms, and `guest_list` (every guest but inactive ones, by name: `name`, `picture`, `status`, `status_entity`, `visit_ends` while the guest counts with time left or time up) | the one entity automations read to treat guests as home; `guest_list` lets a dashboard list the guests without searching the entity registry |
 | Summary | `sensor` "Number of guests home" (how many guests count) | conditions and dashboards that need the number, without a template |
 | Summary | `sensor` "Guests home since" (timestamp: the earliest arrival of the guests who count; unknown while none counts; a restart or a return within the grace time does not move it) | dashboards showing since when guests are home |
-| Room lock | `event` "Room violation" with the type `opened`, carrying the area, the door and the guests who count | push, log and image series stay in automations |
+| Room lock | `event` "Room violation" with the types `opened` and `closed`, carrying the area, the door and the guests who count | push, log and image series stay in automations |
+| Room lock | `event` "Room lock" with the types `started`, `ended` and `open_at_start` | log when the lock starts and ends, a warning for a room the lock leaves free |
 | Room lock | `binary_sensor` "<room> locked" per lockable room (on while the room is locked), named after the area, with the attributes `area_id` and `reason` (`locked`, `no_lock`, `guest_may_enter`, `open_at_start`) | a lock on the room's door, a light beside it, a dashboard; `open_at_start` tells that a room stayed free because a door was open |
 | Summary | `binary_sensor` "Unreachable" (problem: on while a tracker, resident or door contact is unavailable or has no state), with the attribute `entities` | a warning that the room lock cannot see a door, or that a guest or resident would not be seen coming home |
+| Summary | `event` "Reachability" with the types `unreachable` and `reachable`, one per tracker, resident or door contact | a message naming the entity that went or came back |
 
 A guest's entities get the IDs `guest_<name>_<entity name>` when the guest is added, in the language of Home Assistant, so a guest's entities stand together; renaming a guest keeps the IDs.
 
@@ -231,7 +238,8 @@ On the page, area "Setup", pages Residents, Rooms and Timings:
 
 Guest Access stores only the profiles with their notes, the visit in progress, for guests with a visit log the rounded visits, and which images in Home Assistant are guests' photos. It writes nothing about guests to the Home Assistant log.
 
-- The names, rooms, guest list and administrator in the attributes of "Guests home", the room violation, "Guest activity" (there also the guest) and the guests' events, and the entities of "Unreachable", are not recorded in the history.
+- The recorder keeps the bus event `guest_access_activity` with its details (names, rooms, administrator) for the activity page, as long as it keeps events. To leave it out, exclude it: `recorder: exclude: event_types: [guest_access_activity]`; the activity page then shows the entries without their sentence.
+- The names, rooms, guest list, administrator and changed fields in the attributes of "Guests home", the room violation, the room lock, "Guest activity" (there also the guest) and the guests' events, and the entities of "Unreachable", are not recorded in the history.
 - A guest's photo is stored and served by Home Assistant like the picture of a person: every user sees it on dashboards, and Home Assistant hands it out without a login to whoever knows its address, which contains a random ID. Because of that Guest Access stores a photo without its metadata (where and when it was taken, the device), at most 1024 pixels wide and high and without its file name. Guest Access deletes only the photos uploaded through it: a replaced or removed photo, the photo of a deleted guest, an upload never saved with a guest (after a day) and all of them when the integration is removed; an image of a person or an area is never taken as a guest's photo nor deleted. The photo's address is not recorded in the history. Leave the photo out if that is too much.
 - A guest's note stays on the page; it is in no entity, attribute, history or diagnostics, only in the store (and so in backups).
 - The sensors "<guest> hours this month" and "<guest> hours last month" are disabled when they are created: every user can read an entity, while the visit log is meant for administrators. Enable them where you need the hours.
@@ -272,7 +280,7 @@ A sidebar page for administrators only, in the language of the user's profile (E
 
 Settings are rows with their explanation behind an (i); one save button shows at the bottom right while something differs from what is saved, on a guest as on the setup pages. Numbers follow the number format of the profile, and a number field takes a point or a comma. An error reads one line by its kind, Home Assistant's message behind the (i). Opened without an address the page shows the guests, or the setup overview while nothing is set up.
 
-At the end of the header: when the page last got its data ("As of 14:52:40", hidden at phone width), a refresh button that fetches the data again without reloading the page, and a button to Home Assistant's page of the integration. Non-administrators get no page.
+At the end of the header: when the page last got its data ("As of 14:52:40", hidden at phone width), a refresh button that fetches the data again without reloading the page, a button to Home Assistant's activity page (logbook) for the last seven days, filtered to the events of Guest Access (on a guest's page to that guest's), and a button to Home Assistant's page of the integration. Non-administrators get no page.
 
 ### Card
 
@@ -447,7 +455,9 @@ IDs as created in English; Home Assistant takes the entity name in its own langu
 | `sensor.guest_access_guests_home_since` | `<entry>_guests_home_since` | earliest arrival of the guests who count, else unknown |
 | `sensor.guest_access_number_of_guests_home` | `<entry>_guests_count` | number of guests who count |
 | `event.guest_access_guest_activity` | `<entry>_guest_activity` | event types below, for every guest |
-| `event.guest_access_room_violation` | `<entry>_room_violation` | event type `opened` |
+| `event.guest_access_room_violation` | `<entry>_room_violation` | event types `opened`, `closed` |
+| `event.guest_access_room_lock` | `<entry>_room_lock` | event types `started`, `ended`, `open_at_start` |
+| `event.guest_access_reachability` | `<entry>_reachability` | event types `unreachable`, `reachable` |
 | `binary_sensor.guest_access_<room>_locked` | `<entry>_room_locked_<area ID>` | `on` while the room is locked; attributes `area_id` and `reason`: `locked`, `no_lock` (no room lock right now), `guest_may_enter` (in the rooms of a guest who counts or resumes), `open_at_start` (a door was open when the lock started); one per lockable room, removed when the room stops being lockable |
 | `binary_sensor.guest_access_unreachable` | `<entry>_unreachable` | `on` while a tracker, resident or door contact is `unavailable` or has no state, once Home Assistant has started; attribute `entities`: their entity IDs, sorted |
 | `binary_sensor.guest_<name>_counts` | `<guest>_counts` | `on` while the guest counts; `entity_picture`: the guest's photo |
@@ -463,16 +473,28 @@ IDs as created in English; Home Assistant takes the entity name in its own langu
 
 | Entity | Event type | Data |
 |---|---|---|
-| guest | `arrived` | `visit_ends`: end of the visit, `null` when unlimited |
-| guest | `left` | none |
+| guest | `arrived` | `visit_ends`: end of the visit, `null` when unlimited; `trackers`: the guest's trackers that are home |
+| guest | `returned` | `visit_ends`, `trackers`: back within the grace time, the same visit goes on with its end |
+| guest | `resumed` | `visit_ends`, `trackers`: back after a restart within the resume time, the same visit goes on with its end; also after a reload of the integration |
+| guest | `left` | `reason`: `away` (no tracker home any more), `locked` (by an administrator, also while the guest is home), `restart` (not back after a restart; the guest left at the latest at the start) or `deleted` |
+| guest | `visit_ended` | the visit is over for good: `arrived`, `ended` (when the guest left or was locked), `minutes` (to the minute), `reason`: `away` (the grace time passed), `locked`, `approval_changed` (changed while the guest was away within the grace time) or `deleted`; `logged`: whether it went into the visit log |
 | guest | `time_up` | `visit_ends` |
-| guest | `approval_expired` | `kind`, `until`, `windows`: the approval that no longer applies |
+| guest | `approval_expired` | `kind`, `until`, `windows`: the approval that no longer applies; `counting`: whether the guest counts (home) at that moment. Raised when its end passes or a time window closes, home or away, and when an administrator gives a guest who counts an approval that does not apply now |
+| guest | `approval_started` | `kind`, `until`, `windows`, `counting`: a time window opened, home or away |
 | guest | `approval_changed` | `kind`, `until`, `windows`: the new approval; `reason`: `changed` (by an administrator) or `visit_over` (a once approval after its visit); `by`: name of the administrator, `null` for `visit_over` |
-| guest | `arrived_not_approved` | `kind`, `until`, `windows`: the approval that does not let the guest count; raised when a tracker comes home, once per arrival: not when a guest who is home is locked, and not again after a restart or a tracker that dropped out |
+| guest | `arrived_not_approved` | `kind`, `until`, `windows`: the approval that does not let the guest count; `trackers`: those that are home; raised when a tracker comes home, once per arrival: not when a guest who is home is locked, and not again after a restart or a tracker that dropped out |
+| guest | `guest_added` | `kind`, `until`, `windows`: the approval the guest starts with; `by` |
+| guest | `guest_changed` | `changed`: the fields changed apart from the approval, a list of `name`, `trackers`, `rooms`, `all_rooms`, `visit_minutes`, `grace_minutes`, `log_visits`, `picture`, `note` (only that the note changed, never its text); `by` |
+| guest | `guest_deleted` | `by`; raised last, after `left` and `visit_ended` of a visit the deletion ends, while the guest's entity is still there. Its entity goes with the guest, so "Guest activity" is the trigger for it |
 | guest activity | every type of a guest | the data of that type, and `guest`: name of the guest, `guest_id`: the guest's ID |
 | room violation | `opened` | `area_id`, `area` (name), `door` (entity ID of the door that opened), `guests`: names of the guests who count |
+| room violation | `closed` | the same, when that door closes again during the same lock |
+| room lock | `started` | `guests`, `locked_rooms`, `free_rooms`, `open_at_start`: names |
+| room lock | `ended` | `reason`: `resident_home` or `no_guests` |
+| room lock | `open_at_start` | `area_id`, `area`, `doors`: the doors that are open; one per room that stays free for this lock, also for a room made lockable while the lock runs |
+| reachability | `unreachable`, `reachable` | `entity_id`, `kind`: `tracker`, `resident` or `door`; raised once Home Assistant has started, and again after a restart for what is unreachable then |
 
-`kind` is `off`, `once`, `until` or `permanent`; `until` a time or `null`; `windows` a list of `{"weekdays": [0–6, Monday 0], "start": "HH:MM", "end": "HH:MM"}` in local time, an end before the start reaching past midnight. A change by an administrator carries that user's context, so the logbook names them.
+An administrator's change raises `approval_changed`, `guest_changed` or both first, then what follows from it (`left`, `visit_ended`, `arrived`). `kind` is `off`, `once`, `until` or `permanent`; `until` a time or `null`; `windows` a list of `{"weekdays": [0–6, Monday 0], "start": "HH:MM", "end": "HH:MM"}` in local time, an end before the start reaching past midnight. `by` names the administrator of a change; the event's context descends from the change but carries no user (see Activity page).
 
 ### Attributes of "Guests home"
 
@@ -495,6 +517,10 @@ For administrators only; the page uses them, and so can a script with an adminis
 | `guest_access/delete_visits` | `guest_id`; deletes the guest's visit log |
 | `guest_access/visit_log` | `guest_id`; returns the guest's visit log: `visits` (newest first, each with `start` and `minutes`), `months` (per local month `YYYY-MM`: `visits`, `minutes`) and `this_month` (the current local month) |
 | `guest_access/save_settings` | `residents`, `rooms` (`area_id`, `doors`: one or more entity IDs), optionally `resume_minutes`, `log_grid_minutes`, `log_keep_days`, `log_keep_months` |
+
+### Activity page
+
+Every event also goes to the event bus as `guest_access_activity`, with `type` (the event type), `guest` and `guest_id` for a guest's event or `channel` (`room_violation`, `room_lock`, `reachability`) for the hub's, and `data` (the event data above). It comes first, in a context of its own whose parent is the state change or the administrator's change that caused it; the event entity then writes its state in the same context. Home Assistant's activity page therefore shows each entry of an event entity with one sentence of Guest Access as its cause, in the language of Home Assistant, for example "Via Anna arrived without a valid approval (locked) and does not count as home (seen by Anna's phone)", and the same sentence under "What happened" in its details. Without a filter the page lists the sentence on its own as well. The context carries no user: the page would show the user in place of the sentence, which names the administrator itself. An automation that wants the administrator reads `by`.
 
 ### Photo upload
 

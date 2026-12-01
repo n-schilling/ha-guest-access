@@ -168,17 +168,17 @@ async def test_open_door_at_lock_start(hass: HomeAssistant, entry: MockConfigEnt
 async def test_restart_keeps_visit(
     hass: HomeAssistant, entry: MockConfigEntry, freezer: FrozenDateTimeFactory
 ) -> None:
-    """A reload with the guest still home continues the visit without a new arrival."""
+    """A reload with the guest still home continues the visit: resumed, no new arrival."""
     hass.states.async_set(TRACKER, "home")
     await hass.async_block_till_done()
     ends = state(hass, VISIT_ENDS)
-    arrived = state(hass, ACTIVITY)
     freezer.tick(timedelta(minutes=5))
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     assert state(hass, COUNTS) == STATE_ON
     assert state(hass, VISIT_ENDS) == ends
-    assert state(hass, ACTIVITY) == arrived
+    assert attr(hass, ACTIVITY, "event_type") == "resumed"
+    assert attr(hass, ACTIVITY, "visit_ends") == ends
 
 
 async def test_restart_guest_gone(
@@ -196,6 +196,7 @@ async def test_restart_guest_gone(
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert attr(hass, ACTIVITY, "event_type") == "left"
+    assert attr(hass, ACTIVITY, "reason") == "restart"
 
 
 async def test_change_delete_guest(hass: HomeAssistant, entry: MockConfigEntry) -> None:
@@ -217,19 +218,35 @@ async def test_change_delete_guest(hass: HomeAssistant, entry: MockConfigEntry) 
     assert presence.arrived is not None
     assert presence.visit_ends == presence.arrived + timedelta(minutes=120)
 
+    types: list[str] = []
+    unsub = engine.async_add_event_listener(
+        lambda _g, event_type, _d, _c: types.append(event_type), "anna"
+    )
     engine.async_lock_guest("anna")
     await hass.async_block_till_done()
     assert state(hass, COUNTS) == STATE_OFF
     assert state(hass, STATUS) == "not_approved"
-    assert attr(hass, ACTIVITY, "event_type") == "approval_changed"
-    assert attr(hass, ACTIVITY, "kind") == "off"
+    # First the change, then what follows from it
+    assert types == ["approval_changed", "left", "visit_ended"]
+    assert attr(hass, ACTIVITY, "reason") == "locked"
     # Locked and gone: no longer an approved guest who is away
     hass.states.async_set(TRACKER, "not_home")
     await hass.async_block_till_done()
     assert state(hass, STATUS) == "inactive"
 
-    engine.async_delete_guest("anna")
+    # Home again before the deletion: the guest leaves with it, the visit ends
+    engine.async_save_guest(replace(engine.data.guests["anna"], approval=guest.approval))
+    hass.states.async_set(TRACKER, "home")
     await hass.async_block_till_done()
+    assert state(hass, COUNTS) == STATE_ON
+    types.clear()
+    engine.async_delete_guest("anna", by="Sam")
+    await hass.async_block_till_done()
+    unsub()
+    assert types == ["left", "visit_ended", "guest_deleted"]
+    assert attr(hass, GUEST_ACTIVITY, "event_type") == "guest_deleted"
+    assert attr(hass, GUEST_ACTIVITY, "guest") == "Anna B"
+    assert attr(hass, GUEST_ACTIVITY, "by") == "Sam"
     assert devices.async_get_device_by_identifier((DOMAIN, "anna"), entry.entry_id) is None
     assert entities.async_get(COUNTS) is None
     assert hass.states.get(COUNTS) is None
@@ -243,7 +260,8 @@ async def test_new_guest_gets_entities(hass: HomeAssistant, entry: MockConfigEnt
     engine.async_save_guest(Guest("ben", "Ben", ("device_tracker.ben",)))
     await hass.async_block_till_done()
     assert state(hass, "binary_sensor.guest_ben_counts") == STATE_OFF
-    assert attr(hass, "event.guest_ben_activity", "event_type") == "approval_changed"
+    assert attr(hass, "event.guest_ben_activity", "event_type") == "guest_added"
+    assert attr(hass, "event.guest_ben_activity", "kind") == "off"
     assert engine.area_name("gone") == "gone"
 
 
@@ -551,7 +569,7 @@ async def test_guest_activity_of_every_guest(hass: HomeAssistant, entry: MockCon
         "Admin",
     )
     await hass.async_block_till_done()
-    assert attr(hass, GUEST_ACTIVITY, "event_type") == "approval_changed"
+    assert attr(hass, GUEST_ACTIVITY, "event_type") == "guest_added"
     assert attr(hass, GUEST_ACTIVITY, "guest") == "Ben"
     assert attr(hass, GUEST_ACTIVITY, "by") == "Admin"
     hass.states.async_set("device_tracker.ben", "home")
@@ -738,8 +756,9 @@ async def test_reload_keeps_guest_home(hass: HomeAssistant, entry: MockConfigEnt
     unsub()
     assert STATE_OFF not in seen
     assert state(hass, GUESTS_HOME) == STATE_ON
-    # The continued visit raises nothing new; the entity only restores its last event
-    assert state(hass, ACTIVITY) == last_event
+    # The continued visit raises resumed, no arrival
+    assert state(hass, ACTIVITY) != last_event
+    assert attr(hass, ACTIVITY, "event_type") == "resumed"
 
 
 async def test_events_wait_for_their_entity(hass: HomeAssistant, entry: MockConfigEntry) -> None:

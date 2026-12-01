@@ -19,6 +19,10 @@ const DOMAIN = "guest_access";
 const PANEL_PATH = "/guest-access";
 // Home Assistant's own page of the integration, behind the button at the end of the header
 const INTEGRATION_PATH = `/config/integrations/integration/${DOMAIN}`;
+// Home Assistant's activity page (logbook), filtered to the events of Guest Access
+const ACTIVITY_PATH = "/logbook";
+// How far back the activity page starts
+const ACTIVITY_DAYS = 7;
 
 if (!customElements.get("guest-access-panel")) {
   const MDI = {
@@ -26,6 +30,8 @@ if (!customElements.get("guest-access-panel")) {
     refresh: "M17.65,6.35C16.2,4.9 14.21,4 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20C15.73,20 18.84,17.45 19.73,14H17.65C16.83,16.33 14.61,18 12,18A6,6 0 0,1 6,12A6,6 0 0,1 12,6C13.66,6 15.14,6.69 16.22,7.78L13,11H20V4L17.65,6.35Z",
     // mdi:cog-outline
     integration: "M12,8A4,4 0 0,1 16,12A4,4 0 0,1 12,16A4,4 0 0,1 8,12A4,4 0 0,1 12,8M12,10A2,2 0 0,0 10,12A2,2 0 0,0 12,14A2,2 0 0,0 14,12A2,2 0 0,0 12,10M10,22C9.75,22 9.54,21.82 9.5,21.58L9.13,18.93C8.5,18.68 7.96,18.34 7.44,17.94L4.95,18.95C4.73,19.03 4.46,18.95 4.34,18.73L2.34,15.27C2.21,15.05 2.27,14.78 2.46,14.63L4.57,12.97L4.5,12L4.57,11L2.46,9.37C2.27,9.22 2.21,8.95 2.34,8.73L4.34,5.27C4.46,5.05 4.73,4.96 4.95,5.05L7.44,6.05C7.96,5.66 8.5,5.32 9.13,5.07L9.5,2.42C9.54,2.18 9.75,2 10,2H14C14.25,2 14.46,2.18 14.5,2.42L14.87,5.07C15.5,5.32 16.04,5.66 16.56,6.05L19.05,5.05C19.27,4.96 19.54,5.05 19.66,5.27L21.66,8.73C21.79,8.95 21.73,9.22 21.54,9.37L19.43,11L19.5,12L19.43,13L21.54,14.63C21.73,14.78 21.79,15.05 21.66,15.27L19.66,18.73C19.54,18.95 19.27,19.04 19.05,18.95L16.56,17.95C16.04,18.34 15.5,18.68 14.87,18.93L14.5,21.58C14.46,21.82 14.25,22 14,22H10M11.25,4L10.88,6.61C9.68,6.86 8.62,7.5 7.85,8.39L5.44,7.35L4.69,8.65L6.8,10.2C6.4,11.37 6.4,12.64 6.8,13.8L4.68,15.36L5.43,16.66L7.86,15.62C8.63,16.5 9.68,17.14 10.87,17.38L11.24,20H12.76L13.13,17.39C14.32,17.14 15.37,16.5 16.14,15.62L18.57,16.66L19.32,15.36L17.2,13.81C17.6,12.64 17.6,11.37 17.2,10.2L19.31,8.65L18.56,7.35L16.15,8.39C15.38,7.5 14.32,6.86 13.12,6.62L12.75,4H11.25Z",
+    // mdi:format-list-bulleted-type
+    activity: "M5,9.5L7.5,14H2.5L5,9.5M3,4H7V8H3V4M5,20A2,2 0 0,0 7,18A2,2 0 0,0 5,16A2,2 0 0,0 3,18A2,2 0 0,0 5,20M9,5V7H21V5H9M9,19H21V17H9V19M9,13H21V11H9V13Z",
     // mdi:information-outline
     info: "M11,9H13V7H11M12,20C7.59,20 4,16.41 4,12C4,7.59 7.59,4 12,4C16.41,4 20,7.59 20,12C20,16.41 16.41,20 12,20M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2M11,17H13V11H11V17Z",
     // mdi:account-multiple
@@ -223,6 +229,8 @@ if (!customElements.get("guest-access-panel")) {
       asOf: "As of {time}",
       refresh: "Refresh",
       integration: "Integration in Home Assistant",
+      activity: "Activity in Home Assistant",
+      activityGuest: "Activity of this guest in Home Assistant",
       info: "Explanation",
       errDetail: "Message",
       e_not_loaded: "Guest Access is not set up.",
@@ -364,6 +372,8 @@ if (!customElements.get("guest-access-panel")) {
       asOf: "Stand {time}",
       refresh: "Aktualisieren",
       integration: "Integration in Home Assistant",
+      activity: "Aktivität in Home Assistant",
+      activityGuest: "Aktivität dieses Gastes in Home Assistant",
       info: "Erklärung",
       errDetail: "Meldung",
       e_not_loaded: "Guest Access ist nicht eingerichtet.",
@@ -1023,6 +1033,7 @@ if (!customElements.get("guest-access-panel")) {
           ${sub !== null ? `<div slot="header" class="subname">${esc(sub)}</div>` : ""}
           <div slot="toolbar-icon" class="actions"><span class="stamp" id="stamp"></span>
             <ha-icon-button id="refresh" data-act="refresh" label="${esc(this._t("refresh"))}" path="${MDI.refresh}"></ha-icon-button>
+            <ha-icon-button id="activity" data-act="activity" label="${esc(this._t(sub !== null ? "activityGuest" : "activity"))}" path="${MDI.activity}"></ha-icon-button>
             <ha-icon-button id="integration" data-act="integration" label="${esc(this._t("integration"))}" path="${MDI.integration}"></ha-icon-button></div>
           <div class="page${this._narrow ? " narrow" : ""}">${tabs}<div class="sheet" id="sheet"></div></div>
           <ha-button slot="fab" id="save" size="l" data-act="save" hidden><ha-svg-icon slot="start" path="${MDI.save}"></ha-svg-icon>${esc(this._t("save"))}</ha-button>
@@ -1360,6 +1371,19 @@ if (!customElements.get("guest-access-panel")) {
       });
     }
 
+    // Home Assistant's activity page with the events of Guest Access: on a guest's
+    // page those of the guest, else the hub's ("Guest activity" has every guest's)
+    _activityUrl() {
+      const data = this._data;
+      if (!data) return null;
+      const guest = this._key ? data.guests.find((g) => g.id === this._key) : null;
+      const ids = this._key ? [guest?.activity_entity].filter(Boolean) : data.activity_entities || [];
+      if (!ids.length) return null;
+      const start = new Date(Date.now() - ACTIVITY_DAYS * 86400000);
+      start.setHours(0, 0, 0, 0);
+      return `${ACTIVITY_PATH}?entity_id=${ids.map(encodeURIComponent).join(",")}&start_date=${encodeURIComponent(start.toISOString())}`;
+    }
+
     async _act(act, el = { dataset: {} }) {
       const key = el.dataset?.key;
       const f = this._form;
@@ -1370,6 +1394,11 @@ if (!customElements.get("guest-access-panel")) {
         case "integration":
           navigate(INTEGRATION_PATH);
           return;
+        case "activity": {
+          const url = this._activityUrl();
+          if (url) navigate(url);
+          return;
+        }
         case "open":
           navigate(`${pagePath("list")}?key=${encodeURIComponent(key)}`);
           return;

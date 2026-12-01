@@ -1,4 +1,4 @@
-"""Triggers: what happens to a guest, to any guest, and a door of a locked room that opens."""
+"""Triggers: what happens to a guest, to any guest, to the room lock and to what it watches."""
 
 from __future__ import annotations
 
@@ -11,7 +11,19 @@ from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import GuestAccessConfigEntry
-from .const import EVENT_OPENED, GUEST_EVENT_TYPES
+from .const import (
+    CHANNEL_REACHABILITY,
+    CHANNEL_ROOM_LOCK,
+    CHANNEL_ROOM_VIOLATION,
+    EVENT_CLOSED,
+    EVENT_LOCK_ENDED,
+    EVENT_LOCK_STARTED,
+    EVENT_OPEN_AT_START,
+    EVENT_OPENED,
+    EVENT_REACHABLE,
+    EVENT_UNREACHABLE,
+    GUEST_EVENT_TYPES,
+)
 from .engine import GuestEngine
 from .entity import GuestEntity, HubEntity, add_guest_entities
 
@@ -23,9 +35,16 @@ async def async_setup_entry(
     entry: GuestAccessConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Add the room violation and the event entity of every guest."""
+    """Add the hub's event entities and the event entity of every guest."""
     engine = entry.runtime_data
-    async_add_entities([GuestActivityEvent(engine), RoomViolationEvent(engine)])
+    async_add_entities(
+        [
+            GuestActivityEvent(engine),
+            RoomViolationEvent(engine),
+            RoomLockEvent(engine),
+            ReachabilityEvent(engine),
+        ]
+    )
 
     def _create(engine: GuestEngine, guest_id: str) -> list[Entity]:
         return [GuestEvent(engine, guest_id)]
@@ -34,10 +53,10 @@ async def async_setup_entry(
 
 
 class GuestEvent(GuestEntity, EventEntity):
-    """Arrived, left, time up, approval expired or changed."""
+    """What happens to one guest: arrivals, leaving, expiries, changes."""
 
-    # Who changed an approval is in the logbook; the history keeps only the event
-    _unrecorded_attributes = frozenset({"by"})
+    # Who changed a guest is in the logbook; the history keeps only the event
+    _unrecorded_attributes = frozenset({"by", "changed"})
 
     _attr_event_types = GUEST_EVENT_TYPES
 
@@ -63,8 +82,9 @@ class GuestEvent(GuestEntity, EventEntity):
         context: Context | None,
     ) -> None:
         if guest_id == self.guest_id and event_type in GUEST_EVENT_TYPES:
+            # The activity page shows the bus event of this context as what happened,
+            # and the administrator who made a change
             if context is not None:
-                # The logbook shows the administrator who changed the approval
                 self.async_set_context(context)
             self._trigger_event(event_type, data)
             self.async_write_ha_state()
@@ -77,7 +97,7 @@ class GuestActivityEvent(HubEntity, EventEntity):
     """
 
     # The guest and the administrator are for automations now, not for the history
-    _unrecorded_attributes = frozenset({"guest", "guest_id", "by"})
+    _unrecorded_attributes = frozenset({"guest", "guest_id", "by", "changed"})
 
     _attr_event_types = GUEST_EVENT_TYPES
 
@@ -106,7 +126,7 @@ class GuestActivityEvent(HubEntity, EventEntity):
         if guest is None or event_type not in GUEST_EVENT_TYPES:
             return
         if context is not None:
-            # The logbook shows the administrator who changed the approval
+            # The activity page shows the bus event of this context as what happened
             self.async_set_context(context)
         self._trigger_event(
             event_type,
@@ -115,21 +135,20 @@ class GuestActivityEvent(HubEntity, EventEntity):
         self.async_write_ha_state()
 
 
-class RoomViolationEvent(HubEntity, EventEntity):
-    """The door of a locked room opened while only guests are home."""
+class HubEvent(HubEntity, EventEntity):
+    """An event entity of the hub, fed by its own channel."""
 
-    _unrecorded_attributes = frozenset({"guests"})
-
-    _attr_event_types = [EVENT_OPENED]
+    _channel: str
+    _key: str
 
     def __init__(self, engine: GuestEngine) -> None:
         """Initialize the entity."""
-        super().__init__(engine, "room_violation")
+        super().__init__(engine, self._key)
 
     async def async_added_to_hass(self) -> None:
-        """Follow the room violations."""
+        """Follow the events of the channel."""
         await super().async_added_to_hass()
-        self.async_on_remove(self.engine.async_add_event_listener(self._event))
+        self.async_on_remove(self.engine.async_add_event_listener(self._event, self._channel))
 
     @callback
     def _changed(self) -> None:
@@ -138,11 +157,41 @@ class RoomViolationEvent(HubEntity, EventEntity):
     @callback
     def _event(
         self,
-        guest_id: str | None,
+        _guest_id: str | None,
         event_type: str,
         data: dict[str, Any],
         context: Context | None,
     ) -> None:
-        if guest_id is None and event_type == EVENT_OPENED:
-            self._trigger_event(event_type, data)
-            self.async_write_ha_state()
+        if context is not None:
+            # The activity page shows the bus event of this context as what happened
+            self.async_set_context(context)
+        self._trigger_event(event_type, data)
+        self.async_write_ha_state()
+
+
+class RoomViolationEvent(HubEvent):
+    """A door of a locked room opened while only guests are home, and closed again."""
+
+    _unrecorded_attributes = frozenset({"guests"})
+
+    _attr_event_types = [EVENT_OPENED, EVENT_CLOSED]
+    _channel = CHANNEL_ROOM_VIOLATION
+    _key = "room_violation"
+
+
+class RoomLockEvent(HubEvent):
+    """The room lock started or ended, a room stayed free because a door was open."""
+
+    _unrecorded_attributes = frozenset({"guests", "locked_rooms", "free_rooms", "open_at_start"})
+
+    _attr_event_types = [EVENT_LOCK_STARTED, EVENT_LOCK_ENDED, EVENT_OPEN_AT_START]
+    _channel = CHANNEL_ROOM_LOCK
+    _key = "room_lock"
+
+
+class ReachabilityEvent(HubEvent):
+    """A tracker, resident or door contact became unreachable, or reachable again."""
+
+    _attr_event_types = [EVENT_UNREACHABLE, EVENT_REACHABLE]
+    _channel = CHANNEL_REACHABILITY
+    _key = "reachability"

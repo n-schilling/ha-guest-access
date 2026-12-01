@@ -34,6 +34,7 @@ import tempfile
 import time
 import traceback
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -89,6 +90,8 @@ def _configuration(port: int) -> str:
   server_port: {port}
 frontend:
 config:
+# The activity page the page links to; it needs the recorder
+logbook:
 person:
 device_tracker:
 logger:
@@ -820,15 +823,21 @@ async def _frame(page: Page, *, sub: bool, page_id: str | None = None) -> dict[s
 
 
 async def _header(page: Page) -> None:
-    """The header's actions on every page and subpage: stamp, refresh, integration."""
+    """The header's actions on every page and subpage: stamp, refresh, activity, integration."""
     order = await page.locator(PANEL).evaluate(
         "el => [...el.shadowRoot.querySelector('[slot=toolbar-icon]').children].map(e => e.id)"
     )
-    expect(order == ["stamp", "refresh", "integration"], f"header actions {order}")
+    expect(order == ["stamp", "refresh", "activity", "integration"], f"header actions {order}")
     stamp = page.locator(f"{PANEL} #stamp")
     await _until(lambda: _stamp_ok(stamp), "the stamp 'As of HH:MM:SS' in the header")
+    guest = "key=" in page.url
     for button, path, label in (
         ("refresh", "M17.65,6.35", "Refresh"),
+        (
+            "activity",
+            "M5,9.5L7.5,14",
+            "Activity of this guest in Home Assistant" if guest else "Activity in Home Assistant",
+        ),
         ("integration", "M12,8A4,4", "Integration in Home Assistant"),
     ):
         el = page.locator(f"{PANEL} ha-icon-button#{button}")
@@ -871,6 +880,23 @@ async def _integration_button(page: Page, instance: Instance) -> None:
     await page.evaluate("window.__noReload = true")
     await page.locator(f"{PANEL} ha-icon-button#integration").click()
     await page.wait_for_url(f"{instance.base}{INTEGRATION_PAGE}")
+    await page.locator(PANEL).wait_for(state="detached")
+    expect(await page.evaluate("window.__noReload === true"), "the page was loaded anew")
+
+
+async def _activity_button(page: Page, instance: Instance, entities: list[str]) -> None:
+    """The activity button opens Home Assistant's activity page inside the app, filtered.
+
+    Filtered to the given event entities, starting a week ago at midnight.
+    """
+    await page.evaluate("window.__noReload = true")
+    await page.locator(f"{PANEL} ha-icon-button#activity").click()
+    await page.wait_for_url(re.compile(r".*/logbook\?.*"))
+    query = parse_qs(urlsplit(page.url).query)
+    expect(query.get("entity_id") == [",".join(entities)], f"activity filter {query}")
+    start = datetime.fromisoformat(query["start_date"][0])
+    days = (datetime.now(start.tzinfo) - start).total_seconds() / 86400
+    expect(7 <= days < 8, f"activity starts {days:.1f} days ago")
     await page.locator(PANEL).wait_for(state="detached")
     expect(await page.evaluate("window.__noReload === true"), "the page was loaded anew")
 
@@ -1289,6 +1315,33 @@ async def check_page(
         header_on_list,
     )
 
+    async def activity_links() -> None:
+        await _goto(page, instance, "guests/list")
+        await _activity_button(
+            page,
+            instance,
+            [
+                "event.guest_access_guest_activity",
+                "event.guest_access_room_violation",
+                "event.guest_access_room_lock",
+                "event.guest_access_reachability",
+            ],
+        )
+        # Each entry names its cause in a sentence of Guest Access, also in its details
+        cause = page.get_by_text(re.compile(r"^Via Anna was changed by .+: photo$")).first
+        await cause.wait_for()
+        await cause.click()
+        await page.get_by_text(re.compile(r"^Anna was changed by .+: photo$")).first.wait_for()
+        await page.keyboard.press("Escape")
+        await _goto(page, instance, "guests/list?key=g_ben")
+        await _activity_button(page, instance, ["event.guest_ben_activity"])
+
+    await checks.run(
+        "the activity button opens Home Assistant's activity page with the events of Guest "
+        "Access, each with its sentence as the cause; on a guest's page those of the guest",
+        activity_links,
+    )
+
     async def edit_shows_windows() -> None:
         await _goto(page, instance, "guests/list?key=g_clean")
         await page.get_by_text("Cleaning service key tag").first.wait_for()
@@ -1670,7 +1723,7 @@ async def check_page(
                 not await phone.locator(f"{PANEL} #stamp").is_visible(),
                 f"{scheme}: the stamp shows on phone width",
             )
-            for button in ("refresh", "integration"):
+            for button in ("refresh", "activity", "integration"):
                 expect(
                     await phone.locator(f"{PANEL} ha-icon-button#{button}").is_visible(),
                     f"{scheme}: {button} button missing on phone width",

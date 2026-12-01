@@ -70,11 +70,18 @@
           "event_type": {
             "state": {
               "arrived": "Arrived",
+              "returned": "Back within the grace time",
+              "resumed": "Back after a restart",
               "left": "Left",
+              "visit_ended": "Visit ended",
               "time_up": "Time up",
               "approval_expired": "Approval expired",
+              "approval_started": "Approval started",
               "approval_changed": "Approval changed",
-              "arrived_not_approved": "Arrived without approval"
+              "arrived_not_approved": "Arrived without approval",
+              "guest_added": "Guest added",
+              "guest_changed": "Guest changed",
+              "guest_deleted": "Guest deleted"
             }
           },
           "visit_ends": {
@@ -99,11 +106,34 @@
             "name": "Reason",
             "state": {
               "changed": "Changed by an administrator",
-              "visit_over": "Visit over"
+              "visit_over": "Visit over",
+              "away": "Gone",
+              "locked": "Locked by an administrator",
+              "restart": "Not back after a restart",
+              "deleted": "Deleted",
+              "approval_changed": "Approval changed"
             }
           },
           "by": {
             "name": "Changed by"
+          },
+          "arrived": {
+            "name": "Arrived"
+          },
+          "ended": {
+            "name": "Ended"
+          },
+          "minutes": {
+            "name": "Minutes"
+          },
+          "logged": {
+            "name": "In the visit log"
+          },
+          "counting": {
+            "name": "Counts"
+          },
+          "changed": {
+            "name": "Changed"
           }
         }
       },
@@ -113,11 +143,18 @@
           "event_type": {
             "state": {
               "arrived": "Arrived",
+              "returned": "Back within the grace time",
+              "resumed": "Back after a restart",
               "left": "Left",
+              "visit_ended": "Visit ended",
               "time_up": "Time up",
               "approval_expired": "Approval expired",
+              "approval_started": "Approval started",
               "approval_changed": "Approval changed",
-              "arrived_not_approved": "Arrived without approval"
+              "arrived_not_approved": "Arrived without approval",
+              "guest_added": "Guest added",
+              "guest_changed": "Guest changed",
+              "guest_deleted": "Guest deleted"
             }
           },
           "guest": {
@@ -148,11 +185,34 @@
             "name": "Reason",
             "state": {
               "changed": "Changed by an administrator",
-              "visit_over": "Visit over"
+              "visit_over": "Visit over",
+              "away": "Gone",
+              "locked": "Locked by an administrator",
+              "restart": "Not back after a restart",
+              "deleted": "Deleted",
+              "approval_changed": "Approval changed"
             }
           },
           "by": {
             "name": "Changed by"
+          },
+          "arrived": {
+            "name": "Arrived"
+          },
+          "ended": {
+            "name": "Ended"
+          },
+          "minutes": {
+            "name": "Minutes"
+          },
+          "logged": {
+            "name": "In the visit log"
+          },
+          "counting": {
+            "name": "Counts"
+          },
+          "changed": {
+            "name": "Changed"
           }
         }
       },
@@ -161,7 +221,8 @@
         "state_attributes": {
           "event_type": {
             "state": {
-              "opened": "Door opened"
+              "opened": "Door opened",
+              "closed": "Door closed"
             }
           },
           "area_id": {
@@ -175,6 +236,68 @@
           },
           "guests": {
             "name": "Guests"
+          }
+        }
+      },
+      "room_lock": {
+        "name": "Room lock",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "started": "Started",
+              "ended": "Ended",
+              "open_at_start": "Room open at the start"
+            }
+          },
+          "guests": {
+            "name": "Guests"
+          },
+          "locked_rooms": {
+            "name": "Locked rooms"
+          },
+          "free_rooms": {
+            "name": "Free rooms"
+          },
+          "open_at_start": {
+            "name": "Open at the start"
+          },
+          "reason": {
+            "name": "Reason",
+            "state": {
+              "resident_home": "A resident came home",
+              "no_guests": "No guest counts"
+            }
+          },
+          "area_id": {
+            "name": "Area ID"
+          },
+          "area": {
+            "name": "Room"
+          },
+          "doors": {
+            "name": "Doors"
+          }
+        }
+      },
+      "reachability": {
+        "name": "Reachability",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "unreachable": "Unreachable",
+              "reachable": "Reachable again"
+            }
+          },
+          "entity_id": {
+            "name": "Entity"
+          },
+          "kind": {
+            "name": "Kind",
+            "state": {
+              "tracker": "Tracker",
+              "resident": "Resident",
+              "door": "Door contact"
+            }
           }
         }
       }

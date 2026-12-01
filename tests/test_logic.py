@@ -10,6 +10,7 @@ from homeassistant.util import dt as dt_util
 from custom_components.guest_access.logic import (
     GuestStatus,
     Observed,
+    delete_guest,
     end_absent_visit,
     evaluate,
     forget_log,
@@ -74,11 +75,21 @@ def test_arrive_time_up_leave() -> None:
     assert types(evaluate(data, seen("a"), T0 + timedelta(minutes=60))) == ["time_up"]
     assert evaluate(data, seen("a"), T0 + timedelta(minutes=61)) == []
     assert presence.counting
-    assert types(evaluate(data, seen(), T0 + timedelta(minutes=70))) == ["left"]
+    raised = evaluate(data, seen(), T0 + timedelta(minutes=70))
+    assert types(raised) == ["left"]
+    assert raised[0].data == {"reason": "away"}
     assert not presence.counting
     assert presence.away_since == T0 + timedelta(minutes=70)
-    # Away longer than the grace time: the visit is forgotten
-    assert evaluate(data, seen(), T0 + timedelta(minutes=85)) == []
+    # Away longer than the grace time: the visit is over, it ended on leaving
+    raised = evaluate(data, seen(), T0 + timedelta(minutes=85))
+    assert types(raised) == ["visit_ended"]
+    assert raised[0].data == {
+        "arrived": "2026-11-09T12:00:00+00:00",
+        "ended": "2026-11-09T13:10:00+00:00",
+        "minutes": 70,
+        "reason": "away",
+        "logged": False,
+    }
     assert presence.away_since is None
     assert presence.arrived is None
 
@@ -94,11 +105,14 @@ def test_no_approval_no_count() -> None:
     assert evaluate(data, seen("a"), T0 + timedelta(minutes=1)) == []
     assert evaluate(data, seen(), T0 + timedelta(minutes=2)) == []
     assert types(evaluate(data, seen("a"), T0 + timedelta(minutes=3))) == ["arrived_not_approved"]
-    # Approved while home: an arrival; locked again while home: nothing, the change said so
+    # Approved while home: an arrival; locked again while home: the guest leaves, the visit
+    # ends, and no arrival without approval, the change said so. The engine notes the new
+    # validity of an administrator's change, as here
     data.guests["a"] = guest()
+    data.presence["a"].approval_valid = True
     assert types(evaluate(data, seen("a"), T0 + timedelta(minutes=4))) == ["arrived"]
     data.guests["a"] = guest(approval=Approval())
-    assert evaluate(data, seen("a"), T0 + timedelta(minutes=5)) == []
+    assert types(evaluate(data, seen("a"), T0 + timedelta(minutes=5))) == ["left", "visit_ended"]
     assert evaluate(data, seen("a"), T0 + timedelta(minutes=6)) == []
 
 
@@ -143,12 +157,17 @@ def test_window_closes_while_home() -> None:
 
 
 def test_locked_guest_stops_counting() -> None:
-    """An administrator's lock ends the count at once, without an event."""
+    """An administrator's lock ends the count at once: the guest leaves, the visit ends."""
     data = make(guest())
     evaluate(data, seen("a"), T0)
     data.guests["a"] = guest(approval=Approval())
-    assert evaluate(data, seen("a"), T0) == []
+    raised = evaluate(data, seen("a"), T0 + timedelta(minutes=5))
+    assert types(raised) == ["left", "visit_ended"]
+    assert raised[0].data == {"reason": "locked"}
+    assert raised[1].data["reason"] == "locked"
+    assert raised[1].data["minutes"] == 5
     assert not data.presence["a"].counting
+    assert evaluate(data, seen("a"), T0 + timedelta(minutes=6)) == []
 
 
 def test_once_grace() -> None:
@@ -160,15 +179,18 @@ def test_once_grace() -> None:
     assert data.presence["a"].away_since == T0 + timedelta(minutes=5)
     assert next_wake(data, T0 + timedelta(minutes=5)) == T0 + timedelta(minutes=20)
     # Back within the grace time: the same visit goes on, no new arrival
-    assert evaluate(data, seen("a"), T0 + timedelta(minutes=10)) == []
+    raised = evaluate(data, seen("a"), T0 + timedelta(minutes=10))
+    assert types(raised) == ["returned"]
+    assert raised[0].data == {"visit_ends": "2026-11-09T13:00:00+00:00"}
     assert data.presence["a"].counting
     assert data.presence["a"].visit_ends == T0 + timedelta(minutes=60)
     assert data.presence["a"].away_since is None
     evaluate(data, seen(), T0 + timedelta(minutes=12))
     assert evaluate(data, seen(), T0 + timedelta(minutes=20)) == []
     raised = evaluate(data, seen(), T0 + timedelta(minutes=27))
-    assert types(raised) == ["approval_changed"]
-    assert raised[0].data == {
+    assert types(raised) == ["visit_ended", "approval_changed"]
+    assert raised[0].data["ended"] == "2026-11-09T12:12:00+00:00"
+    assert raised[1].data == {
         "kind": "off",
         "until": None,
         "windows": [],
@@ -191,7 +213,9 @@ def test_restart_resume() -> None:
     assert presence.resume_until == start + Settings().resume_window
     assert next_wake(data, start) == presence.resume_until
     assert evaluate(data, seen(), start) == []
-    assert evaluate(data, seen("a"), start + timedelta(minutes=2)) == []
+    raised = evaluate(data, seen("a"), start + timedelta(minutes=2))
+    assert types(raised) == ["resumed"]
+    assert raised[0].data == {"visit_ends": "2026-11-09T13:00:00+00:00"}
     assert presence.counting
     assert presence.visit_ends == ends
     assert presence.resume_until is None
@@ -203,7 +227,7 @@ def test_restart_resume_with_time_up() -> None:
     evaluate(data, seen("a"), T0)
     start = T0 + timedelta(minutes=59)
     prepare_restart(data, start)
-    assert types(evaluate(data, seen("a"), T0 + timedelta(minutes=61))) == ["time_up"]
+    assert types(evaluate(data, seen("a"), T0 + timedelta(minutes=61))) == ["resumed", "time_up"]
 
 
 def test_restart_not_back() -> None:
@@ -213,7 +237,9 @@ def test_restart_not_back() -> None:
     evaluate(data, seen("a"), T0)
     prepare_restart(data, T0)
     end = T0 + Settings().resume_window
-    assert types(evaluate(data, seen(), end)) == ["left"]
+    raised = evaluate(data, seen(), end)
+    assert types(raised) == ["left"]
+    assert raised[0].data == {"reason": "restart"}
     presence = data.presence["a"]
     assert presence.resume_until is None
     # The grace time counts from the restart, not from the end of the resume window
@@ -335,7 +361,9 @@ def test_window_reopens_clears_expiry() -> None:
     assert (
         guest_status(data.guests["a"], data.presence["a"], True, T0) is GuestStatus.APPROVAL_EXPIRED
     )
-    evaluate(data, seen("a"), morning + timedelta(days=1))
+    raised = evaluate(data, seen("a"), morning + timedelta(days=1))
+    assert types(raised) == ["approval_started"]
+    assert raised[0].data["counting"] is True
     assert guest_status(data.guests["a"], data.presence["a"], True, T0) is GuestStatus.COUNTING
     assert types(evaluate(data, seen("a"), morning + timedelta(days=1, hours=12))) == [
         "approval_expired"
@@ -349,7 +377,11 @@ def test_resuming_guest_locked() -> None:
     prepare_restart(data, T0)
     data.guests["a"] = guest("a", rooms=("bedroom",), approval=Approval())
     assert free_rooms(data) == frozenset()
-    assert evaluate(data, seen("a"), T0 + timedelta(minutes=1)) == []
+    raised = evaluate(data, seen("a"), T0 + timedelta(minutes=1))
+    # The lock ends the visit where the guest was last known home: at the restart
+    assert types(raised) == ["left", "visit_ended"]
+    assert raised[0].data == {"reason": "locked"}
+    assert raised[1].data["ended"] == "2026-11-09T12:00:00+00:00"
     assert data.presence["a"].resume_until is None
     assert not data.presence["a"].counting
 
@@ -373,7 +405,10 @@ def test_return_after_grace_is_new_visit() -> None:
     evaluate(data, seen("a"), T0)
     evaluate(data, seen(), T0 + timedelta(minutes=5))
     later = T0 + timedelta(minutes=30)
-    assert types(evaluate(data, seen("a"), later)) == ["arrived"]
+    raised = evaluate(data, seen("a"), later)
+    # The grace time ran out unnoticed: the old visit ends where the guest left
+    assert types(raised) == ["visit_ended", "arrived"]
+    assert raised[0].data["ended"] == "2026-11-09T12:05:00+00:00"
     assert data.presence["a"].visit_ends == later + timedelta(minutes=60)
 
 
@@ -383,7 +418,9 @@ def test_no_return_when_locked_or_invalid() -> None:
     evaluate(data, seen("a"), T0)
     evaluate(data, seen(), T0 + timedelta(minutes=5))
     data.guests["a"] = guest(approval=Approval())
-    assert types(evaluate(data, seen("a"), T0 + timedelta(minutes=6))) == ["arrived_not_approved"]
+    raised = evaluate(data, seen("a"), T0 + timedelta(minutes=6))
+    assert types(raised) == ["visit_ended", "arrived_not_approved"]
+    assert raised[0].data["reason"] == "locked"
     assert not data.presence["a"].counting
     assert data.presence["a"].away_since is None
 
@@ -391,8 +428,13 @@ def test_no_return_when_locked_or_invalid() -> None:
     data = make(guest(approval=Approval(ApprovalKind.UNTIL, until)))
     evaluate(data, seen("a"), T0)
     evaluate(data, seen(), T0 + timedelta(minutes=5))
-    assert types(evaluate(data, seen("a"), T0 + timedelta(minutes=10))) == ["arrived_not_approved"]
+    # The end passed while away within the grace time: raised, not counting
+    raised = evaluate(data, seen("a"), T0 + timedelta(minutes=10))
+    assert types(raised) == ["approval_expired", "arrived_not_approved"]
+    assert raised[0].data["counting"] is False
     assert not data.presence["a"].counting
+    assert data.presence["a"].approval_expired
+    assert types(evaluate(data, seen(), T0 + timedelta(minutes=20))) == ["visit_ended"]
 
 
 def test_home_since() -> None:
@@ -530,3 +572,36 @@ def test_visit_log_settings() -> None:
     prepare_restart(data, T0 + timedelta(hours=2))
     evaluate(data, seen(), T0 + timedelta(days=2))
     assert data.visits == []
+
+
+def test_delete_guest() -> None:
+    """Deleting a guest who counts: left and the visit ended, not logged; away: only the end."""
+    data = make(guest(log_visits=True))
+    evaluate(data, seen("a"), T0)
+    raised = delete_guest(data, data.guests["a"], T0 + timedelta(minutes=20))
+    assert types(raised) == ["left", "visit_ended"]
+    assert raised[0].data == {"reason": "deleted"}
+    assert raised[1].data["reason"] == "deleted"
+    assert raised[1].data["minutes"] == 20
+    assert raised[1].data["logged"] is False
+    assert data.visits == []
+
+    data = make(guest())
+    evaluate(data, seen("a"), T0)
+    evaluate(data, seen(), T0 + timedelta(minutes=5))
+    raised = delete_guest(data, data.guests["a"], T0 + timedelta(minutes=10))
+    assert types(raised) == ["visit_ended"]
+    assert raised[0].data["ended"] == "2026-11-09T12:05:00+00:00"
+    # Never there: nothing to end
+    assert delete_guest(make(guest()), guest(), T0) == []
+
+
+def test_visit_ended_logged() -> None:
+    """A visit of a guest with a visit log says that it went into the log."""
+    data = make(guest(log_visits=True))
+    evaluate(data, seen("a"), T0)
+    evaluate(data, seen(), T0 + timedelta(minutes=40))
+    raised = evaluate(data, seen(), T0 + timedelta(minutes=56))
+    assert types(raised) == ["visit_ended"]
+    assert raised[0].data["logged"] is True
+    assert len(data.visits) == 1

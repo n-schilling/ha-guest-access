@@ -3,6 +3,7 @@
   "name": "Guest Access",
   "after_dependencies": [
     "frontend",
+    "logbook",
     "lovelace",
     "panel_custom",
     "person"

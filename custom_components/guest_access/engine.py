@@ -44,21 +44,38 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     BUILD_FILE,
+    CHANNEL_REACHABILITY,
+    CHANNEL_ROOM_LOCK,
+    CHANNEL_ROOM_VIOLATION,
     DOMAIN,
+    EVENT_ACTIVITY,
     EVENT_APPROVAL_CHANGED,
+    EVENT_CLOSED,
+    EVENT_GUEST_ADDED,
+    EVENT_GUEST_CHANGED,
+    EVENT_GUEST_DELETED,
+    EVENT_LOCK_ENDED,
+    EVENT_LOCK_STARTED,
+    EVENT_OPEN_AT_START,
     EVENT_OPENED,
+    EVENT_REACHABLE,
+    EVENT_UNREACHABLE,
     PICTURE_CHECK_INTERVAL,
     PICTURE_UNUSED_KEEP,
+    REASON_NO_GUESTS,
+    REASON_RESIDENT_HOME,
     SIGNAL_CHANGED,
     STORAGE_KEY,
     STORAGE_MINOR_VERSION,
     STORAGE_VERSION,
+    TRACKER_EVENT_TYPES,
 )
 from .issues import async_update_issues
 from .logic import (
     GuestStatus,
     Observed,
     counting_guests,
+    delete_guest,
     end_absent_visit,
     evaluate,
     forget_log,
@@ -71,17 +88,30 @@ from .logic import (
     only_guests_home,
     prepare_restart,
 )
-from .model import AccessData, Approval, Guest, Settings
+from .model import AccessData, Approval, Guest, Lock, Settings
 
 _LOGGER = logging.getLogger(__name__)
 
-# Guest id (None for the room lock), event type, event data, and the context of
-# the administrator's change when one caused it
+# Guest id (None for an event of the hub), event type, event data, and the
+# context the event entity writes its state in: a child of the administrator's
+# change or of the state change that caused it, shared with the bus event
 type EventListener = Callable[[str | None, str, dict[str, Any], Context | None], None]
 
 SAVE_DELAY = 1
-# Events kept for an event entity that is not there yet, per guest
+# Events kept for an event entity that is not there yet, per guest or channel
 QUEUE_LIMIT = 10
+# Fields of a guest whose change raises guest_changed; the approval has its own event
+GUEST_FIELDS = (
+    "name",
+    "trackers",
+    "rooms",
+    "all_rooms",
+    "visit_minutes",
+    "grace_minutes",
+    "log_visits",
+    "picture",
+    "note",
+)
 
 
 class GuestStore(Store[dict[str, Any]]):
@@ -110,9 +140,9 @@ class GuestEngine:
             hass, STORAGE_VERSION, STORAGE_KEY, minor_version=STORAGE_MINOR_VERSION
         )
         self._listeners: list[CALLBACK_TYPE] = []
-        # Per guest id, None for the room violation
-        self._event_listeners: dict[str | None, list[EventListener]] = {}
-        self._queued: dict[str | None, list[tuple[str, dict[str, Any], Context | None]]] = {}
+        # Per guest id, or per channel of a hub event entity
+        self._event_listeners: dict[str, list[EventListener]] = {}
+        self._queued: dict[str, list[tuple[str, dict[str, Any], Context | None]]] = {}
         # For the events of every guest; raised before the first listener, they wait
         self._guest_event_listeners: list[EventListener] = []
         self._queued_guest_events: list[tuple[str, str, dict[str, Any], Context | None]] = []
@@ -126,6 +156,10 @@ class GuestEngine:
         self._observed: Observed | None = None
         # Door contact: its last real state, on or off
         self._doors: dict[str, str] = {}
+        # The state change being handled: the parent of the events it causes
+        self._trigger: Context | None = None
+        # Doors of locked rooms that opened in this lock and are not closed yet: (area, door)
+        self._violations: set[tuple[str, str]] = set()
         # Shown on the page: the version and the commit it was deployed from
         self.about: dict[str, str | None] = {"version": None, "commit": None}
         # Entity names in the language of Home Assistant, for the IDs of new entities
@@ -234,20 +268,19 @@ class GuestEngine:
         return lambda: self._listeners.remove(listener)
 
     @callback
-    def async_add_event_listener(
-        self, listener: EventListener, guest_id: str | None = None
-    ) -> CALLBACK_TYPE:
-        """Call the listener for the events of a guest, or of the room lock with None.
+    def async_add_event_listener(self, listener: EventListener, key: str) -> CALLBACK_TYPE:
+        """Call the listener for the events of a guest, or of a hub channel.
 
-        Events raised before the first listener of their guest was there, as for a
-        guest whose entities are still being added, reach it now.
+        Events raised before the first listener of their guest or channel was
+        there, as for entities still being added, reach it now.
         """
-        self._event_listeners.setdefault(guest_id, []).append(listener)
-        for event_type, data, context in self._queued.pop(guest_id, []):
+        self._event_listeners.setdefault(key, []).append(listener)
+        guest_id = None if key.startswith("hub:") else key
+        for event_type, data, context in self._queued.pop(key, []):
             listener(guest_id, event_type, data, context)
 
         def _remove() -> None:
-            self._event_listeners[guest_id].remove(listener)
+            self._event_listeners[key].remove(listener)
 
         return _remove
 
@@ -271,20 +304,66 @@ class GuestEngine:
 
     def _raise(
         self,
-        guest_id: str | None,
+        guest_id: str,
         event_type: str,
         data: dict[str, Any],
         context: Context | None = None,
     ) -> None:
-        if guest_id is not None:
-            if not self._guest_event_listeners:
-                self._queued_guest_events.append((guest_id, event_type, data, context))
-                del self._queued_guest_events[:-QUEUE_LIMIT]
-            for listener in list(self._guest_event_listeners):
-                listener(guest_id, event_type, data, context)
-        listeners = self._event_listeners.get(guest_id)
+        """Raise a guest's event, on the guest's entity and on "Guest activity"."""
+        guest = self.data.guests.get(guest_id)
+        if guest is not None and event_type in TRACKER_EVENT_TYPES:
+            data = {
+                **data,
+                "trackers": [t for t in guest.trackers if self._is(t, STATE_HOME)],
+            }
+        context = self._fire(
+            event_type,
+            data,
+            context,
+            guest=None if guest is None else self.display_name(guest),
+            guest_id=guest_id,
+        )
+        if not self._guest_event_listeners:
+            self._queued_guest_events.append((guest_id, event_type, data, context))
+            del self._queued_guest_events[:-QUEUE_LIMIT]
+        for listener in list(self._guest_event_listeners):
+            listener(guest_id, event_type, data, context)
+        self._deliver(guest_id, guest_id, event_type, data, context)
+
+    def _raise_hub(self, channel: str, event_type: str, data: dict[str, Any]) -> None:
+        """Raise an event of a hub entity: room violation, room lock, reachability."""
+        context = self._fire(event_type, data, None, channel=channel.removeprefix("hub:"))
+        self._deliver(channel, None, event_type, data, context)
+
+    def _fire(
+        self, event_type: str, data: dict[str, Any], context: Context | None, **about: Any
+    ) -> Context:
+        """Put the event on the bus with its details, in a context of its own.
+
+        The context is a child of the administrator's change or of the state
+        change that caused the event. The event entity writes its state in the
+        same context, so the activity page shows the bus event's sentence as the
+        cause. The context carries no user: the page would show the user instead
+        of the sentence, which names the administrator itself.
+        """
+        parent = context or self._trigger
+        child = Context(parent_id=None if parent is None else parent.id)
+        self.hass.bus.async_fire(
+            EVENT_ACTIVITY, {"type": event_type, **about, "data": data}, context=child
+        )
+        return child
+
+    def _deliver(
+        self,
+        key: str,
+        guest_id: str | None,
+        event_type: str,
+        data: dict[str, Any],
+        context: Context | None,
+    ) -> None:
+        listeners = self._event_listeners.get(key)
         if not listeners:
-            queue = self._queued.setdefault(guest_id, [])
+            queue = self._queued.setdefault(key, [])
             queue.append((event_type, data, context))
             del queue[:-QUEUE_LIMIT]
             return
@@ -372,18 +451,22 @@ class GuestEngine:
         if new is not None and old is not None and new.state == old.state:
             # Only attributes changed, as with a tracker's position: nothing to decide
             return
-        self._check_door(event)
-        self._evaluate(quiet=True)
+        self._trigger = event.context
+        try:
+            self._check_door(event)
+            self._evaluate(quiet=True)
+        finally:
+            self._trigger = None
         if new is None or old is None:
             # An entity appeared or went away: a repair may open or close. Other
             # state changes cannot change what is missing.
             self._check_issues()
 
     def _check_door(self, event: Event[EventStateChangedData]) -> None:
-        """Raise a room violation when a door of a locked room opens.
+        """Raise a room violation when a door of a locked room opens, and when it closes.
 
         Any door of the room counts; a door between two locked rooms raises one
-        violation for each.
+        violation for each. `closed` follows an `opened` of the same lock only.
         """
         new = event.data["new_state"]
         entity_id = event.data["entity_id"]
@@ -394,23 +477,32 @@ class GuestEngine:
         # and a contact that returns to the same open door does not
         was = self._doors.get(entity_id)
         self._remember_door(entity_id, new.state)
+        if new.state == STATE_OFF and was == STATE_ON:
+            for area_id, door in sorted(self._violations):
+                if door == entity_id:
+                    self._violations.discard((area_id, door))
+                    self._raise_hub(
+                        CHANNEL_ROOM_VIOLATION, EVENT_CLOSED, self._door_data(area_id, door)
+                    )
+            return
         if new.state != STATE_ON or was != STATE_OFF:
             return
         locked = locked_rooms(self.data)
         for room in self.data.settings.rooms:
             if entity_id not in room.doors or room.area_id not in locked:
                 continue
-            area = ar.async_get(self.hass).async_get_area(room.area_id)
-            self._raise(
-                None,
-                EVENT_OPENED,
-                {
-                    "area_id": room.area_id,
-                    "area": room.area_id if area is None else area.name,
-                    "door": entity_id,
-                    "guests": [self.display_name(guest) for guest in counting_guests(self.data)],
-                },
+            self._violations.add((room.area_id, entity_id))
+            self._raise_hub(
+                CHANNEL_ROOM_VIOLATION, EVENT_OPENED, self._door_data(room.area_id, entity_id)
             )
+
+    def _door_data(self, area_id: str, door: str) -> dict[str, Any]:
+        return {
+            "area_id": area_id,
+            "area": self.area_name(area_id),
+            "door": door,
+            "guests": [self.display_name(guest) for guest in counting_guests(self.data)],
+        }
 
     # Evaluation
 
@@ -423,6 +515,7 @@ class GuestEngine:
         """
         now = dt_util.utcnow()
         before = self.data.as_dict()
+        lock_before = self.data.lock
         observed = self.observe()
         raised = evaluate(self.data, observed, now)
         self._schedule(now)
@@ -431,9 +524,69 @@ class GuestEngine:
             self._save()
         if changed or not quiet or observed != self._observed:
             self._notify()
+        unreachable_before = frozenset() if self._observed is None else self._observed.unreachable
         self._observed = observed
         for item in raised:
             self._raise(item.guest_id, item.event_type, item.data)
+        self._raise_lock(lock_before, observed)
+        self._raise_reachability(unreachable_before, observed.unreachable)
+
+    def _raise_lock(self, before: Lock, observed: Observed) -> None:
+        """Raise when the room lock starts or ends."""
+        lock = self.data.lock
+        if lock.active and not before.active:
+            self._raise_hub(
+                CHANNEL_ROOM_LOCK,
+                EVENT_LOCK_STARTED,
+                {
+                    "guests": [self.display_name(guest) for guest in counting_guests(self.data)],
+                    "locked_rooms": sorted(self.area_name(a) for a in locked_rooms(self.data)),
+                    "free_rooms": sorted(self.area_name(a) for a in free_rooms(self.data)),
+                    "open_at_start": sorted(self.area_name(a) for a in lock.exempt),
+                },
+            )
+            for area_id in sorted(lock.exempt):
+                self._raise_open_at_start(area_id)
+        elif before.active and not lock.active:
+            self._violations.clear()
+            self._raise_hub(
+                CHANNEL_ROOM_LOCK,
+                EVENT_LOCK_ENDED,
+                {"reason": REASON_RESIDENT_HOME if observed.residents_home else REASON_NO_GUESTS},
+            )
+
+    def _raise_open_at_start(self, area_id: str) -> None:
+        """A room stays free for this lock: one of its doors was open when it started."""
+        room = next(room for room in self.data.settings.rooms if room.area_id == area_id)
+        self._raise_hub(
+            CHANNEL_ROOM_LOCK,
+            EVENT_OPEN_AT_START,
+            {
+                "area_id": area_id,
+                "area": self.area_name(area_id),
+                "doors": [door for door in room.doors if self._is(door, STATE_ON)],
+            },
+        )
+
+    def _raise_reachability(self, before: frozenset[str], now: frozenset[str]) -> None:
+        """Raise for every tracker, resident or door contact that went or came back."""
+        for entity_id, event_type in sorted(
+            [(e, EVENT_UNREACHABLE) for e in now - before]
+            + [(e, EVENT_REACHABLE) for e in before - now]
+        ):
+            self._raise_hub(
+                CHANNEL_REACHABILITY,
+                event_type,
+                {"entity_id": entity_id, "kind": self._kind(entity_id)},
+            )
+
+    def _kind(self, entity_id: str) -> str:
+        """What a watched entity is to Guest Access: tracker, resident or door."""
+        if entity_id in self.data.settings.residents:
+            return "resident"
+        if any(entity_id in room.doors for room in self.data.settings.rooms):
+            return "door"
+        return "tracker"
 
     def _schedule(self, now: datetime) -> None:
         if self._unsub_wake is not None:
@@ -533,12 +686,16 @@ class GuestEngine:
         """Everything the page shows."""
         now = dt_util.utcnow()
         observed = self.observe()
+        entities = er.async_get(self.hass)
         guests = []
         for guest in self.data.guests.values():
             presence = self.data.presence_of(guest.id)
             guests.append(
                 {
                     **guest.as_dict(),
+                    "activity_entity": entities.async_get_entity_id(
+                        Platform.EVENT, DOMAIN, f"{guest.id}_activity"
+                    ),
                     "state": {
                         **presence.as_dict(),
                         "home": observed.home.get(guest.id, False),
@@ -549,8 +706,21 @@ class GuestEngine:
                     },
                 }
             )
+        # The hub's event entities, for the page's link to Home Assistant's activity
+        # page; "Guest activity" has the events of every guest, so theirs would repeat them
+        activity = [
+            entity_id
+            for key in ("guest_activity", "room_violation", "room_lock", "reachability")
+            if (
+                entity_id := entities.async_get_entity_id(
+                    Platform.EVENT, DOMAIN, f"{self.entry.entry_id}_{key}"
+                )
+            )
+            is not None
+        ]
         return {
             "about": self.about,
+            "activity_entities": activity,
             "settings": self.data.settings.as_dict(),
             "guests": sorted(guests, key=lambda guest: str(guest["name"]).casefold()),
             "lock": {
@@ -593,6 +763,7 @@ class GuestEngine:
         old = self.data.guests.get(guest.id)
         self.data.guests[guest.id] = guest
         presence = self.data.presence_of(guest.id)
+        raised = []
         if (
             old is not None
             and old.visit_minutes != guest.visit_minutes
@@ -607,7 +778,7 @@ class GuestEngine:
             # An expiry already raised for this visit is not raised again; a valid
             # approval clears it in the evaluation. A guest away within the grace
             # time has left: that visit ends where it did.
-            end_absent_visit(self.data, old, presence)
+            raised = end_absent_visit(self.data, old, presence)
         if old is not None and old.name != guest.name:
             self._rename_device(guest)
         if old is not None and old.log_visits and not guest.log_visits:
@@ -616,14 +787,30 @@ class GuestEngine:
         if old is not None and old.picture not in (None, guest.picture):
             self._delete_picture(old.picture)
         if old is None or old.approval != guest.approval:
-            # First the change, then what follows from it (arrived, left); a new
-            # guest's event waits until its entity is there
+            # A change by an administrator is no change by time: no approval_started
+            # or approval_expired for it (an expiry while counting excepted)
+            presence.approval_valid = guest.approval.valid(dt_util.utcnow())
+        # First the change, then what follows from it (arrived, left); a new
+        # guest's event waits until its entity is there
+        if old is None:
             self._raise(
-                guest.id,
-                EVENT_APPROVAL_CHANGED,
-                {**guest.approval.as_dict(), "reason": "changed", "by": by},
-                context,
+                guest.id, EVENT_GUEST_ADDED, {**guest.approval.as_dict(), "by": by}, context
             )
+        else:
+            changed = [
+                field for field in GUEST_FIELDS if old.as_dict()[field] != guest.as_dict()[field]
+            ]
+            if changed:
+                self._raise(guest.id, EVENT_GUEST_CHANGED, {"changed": changed, "by": by}, context)
+            if old.approval != guest.approval:
+                self._raise(
+                    guest.id,
+                    EVENT_APPROVAL_CHANGED,
+                    {**guest.approval.as_dict(), "reason": "changed", "by": by},
+                    context,
+                )
+        for item in raised:
+            self._raise(item.guest_id, item.event_type, item.data)
         self._watch()
         self._evaluate()
         # The evaluation saves only what it changes itself, not this change
@@ -639,9 +826,19 @@ class GuestEngine:
         self.async_save_guest(replace(guest, approval=Approval()), context, by)
 
     @callback
-    def async_delete_guest(self, guest_id: str) -> None:
-        """Remove a guest with the device and its entities."""
-        guest = self.data.guests.pop(guest_id)
+    def async_delete_guest(
+        self, guest_id: str, context: Context | None = None, by: str | None = None
+    ) -> None:
+        """Remove a guest with the device and its entities.
+
+        The events come first, while the guest and its entity are still there: a
+        guest who counts leaves, a visit ends, then `guest_deleted`.
+        """
+        guest = self.data.guests[guest_id]
+        for item in delete_guest(self.data, guest, dt_util.utcnow()):
+            self._raise(item.guest_id, item.event_type, item.data)
+        self._raise(guest_id, EVENT_GUEST_DELETED, {"by": by}, context)
+        del self.data.guests[guest_id]
         if guest.picture is not None:
             self._delete_picture(guest.picture)
         self.data.presence.pop(guest_id, None)
@@ -743,6 +940,8 @@ class GuestEngine:
                 and any(self._is(door, STATE_ON) for door in room.doors)
             }
             self.data.lock = replace(lock, exempt=(lock.exempt | opened) & configured)
+            for area_id in sorted(opened - lock.exempt):
+                self._raise_open_at_start(area_id)
         for guest in list(self.data.guests.values()):
             if not set(guest.rooms) <= configured:
                 # A room that is no longer lockable leaves the guests' rooms

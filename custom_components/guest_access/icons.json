@@ -41,6 +41,12 @@
       },
       "room_violation": {
         "default": "mdi:door-open"
+      },
+      "room_lock": {
+        "default": "mdi:door-closed-lock"
+      },
+      "reachability": {
+        "default": "mdi:lan-disconnect"
       }
     },
     "sensor": {

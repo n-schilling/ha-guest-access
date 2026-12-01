@@ -70,11 +70,18 @@
           "event_type": {
             "state": {
               "arrived": "Angekommen",
+              "returned": "Innerhalb der Kulanz zurück",
+              "resumed": "Nach Neustart zurück",
               "left": "Gegangen",
+              "visit_ended": "Besuch beendet",
               "time_up": "Zeit um",
               "approval_expired": "Freigabe abgelaufen",
+              "approval_started": "Freigabe beginnt",
               "approval_changed": "Freigabe geändert",
-              "arrived_not_approved": "Ohne Freigabe angekommen"
+              "arrived_not_approved": "Ohne Freigabe angekommen",
+              "guest_added": "Gast angelegt",
+              "guest_changed": "Gast geändert",
+              "guest_deleted": "Gast gelöscht"
             }
           },
           "visit_ends": {
@@ -99,11 +106,34 @@
             "name": "Grund",
             "state": {
               "changed": "Von einem Administrator geändert",
-              "visit_over": "Besuch vorbei"
+              "visit_over": "Besuch vorbei",
+              "away": "Gegangen",
+              "locked": "Von einem Administrator gesperrt",
+              "restart": "Nach Neustart nicht zurück",
+              "deleted": "Gelöscht",
+              "approval_changed": "Freigabe geändert"
             }
           },
           "by": {
             "name": "Geändert von"
+          },
+          "arrived": {
+            "name": "Angekommen"
+          },
+          "ended": {
+            "name": "Beendet"
+          },
+          "minutes": {
+            "name": "Minuten"
+          },
+          "logged": {
+            "name": "Im Besuchsprotokoll"
+          },
+          "counting": {
+            "name": "Zählt"
+          },
+          "changed": {
+            "name": "Geändert"
           }
         }
       },
@@ -113,11 +143,18 @@
           "event_type": {
             "state": {
               "arrived": "Angekommen",
+              "returned": "Innerhalb der Kulanz zurück",
+              "resumed": "Nach Neustart zurück",
               "left": "Gegangen",
+              "visit_ended": "Besuch beendet",
               "time_up": "Zeit um",
               "approval_expired": "Freigabe abgelaufen",
+              "approval_started": "Freigabe beginnt",
               "approval_changed": "Freigabe geändert",
-              "arrived_not_approved": "Ohne Freigabe angekommen"
+              "arrived_not_approved": "Ohne Freigabe angekommen",
+              "guest_added": "Gast angelegt",
+              "guest_changed": "Gast geändert",
+              "guest_deleted": "Gast gelöscht"
             }
           },
           "guest": {
@@ -148,11 +185,34 @@
             "name": "Grund",
             "state": {
               "changed": "Von einem Administrator geändert",
-              "visit_over": "Besuch vorbei"
+              "visit_over": "Besuch vorbei",
+              "away": "Gegangen",
+              "locked": "Von einem Administrator gesperrt",
+              "restart": "Nach Neustart nicht zurück",
+              "deleted": "Gelöscht",
+              "approval_changed": "Freigabe geändert"
             }
           },
           "by": {
             "name": "Geändert von"
+          },
+          "arrived": {
+            "name": "Angekommen"
+          },
+          "ended": {
+            "name": "Beendet"
+          },
+          "minutes": {
+            "name": "Minuten"
+          },
+          "logged": {
+            "name": "Im Besuchsprotokoll"
+          },
+          "counting": {
+            "name": "Zählt"
+          },
+          "changed": {
+            "name": "Geändert"
           }
         }
       },
@@ -161,7 +221,8 @@
         "state_attributes": {
           "event_type": {
             "state": {
-              "opened": "Tür geöffnet"
+              "opened": "Tür geöffnet",
+              "closed": "Tür geschlossen"
             }
           },
           "area_id": {
@@ -175,6 +236,68 @@
           },
           "guests": {
             "name": "Gäste"
+          }
+        }
+      },
+      "room_lock": {
+        "name": "Raumsperre",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "started": "Begonnen",
+              "ended": "Beendet",
+              "open_at_start": "Raum beim Beginn offen"
+            }
+          },
+          "guests": {
+            "name": "Gäste"
+          },
+          "locked_rooms": {
+            "name": "Gesperrte Räume"
+          },
+          "free_rooms": {
+            "name": "Freie Räume"
+          },
+          "open_at_start": {
+            "name": "Beim Beginn offen"
+          },
+          "reason": {
+            "name": "Grund",
+            "state": {
+              "resident_home": "Ein Bewohner ist heimgekommen",
+              "no_guests": "Kein Gast zählt mehr"
+            }
+          },
+          "area_id": {
+            "name": "Bereichs-ID"
+          },
+          "area": {
+            "name": "Raum"
+          },
+          "doors": {
+            "name": "Türen"
+          }
+        }
+      },
+      "reachability": {
+        "name": "Erreichbarkeit",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "unreachable": "Nicht erreichbar",
+              "reachable": "Wieder erreichbar"
+            }
+          },
+          "entity_id": {
+            "name": "Entität"
+          },
+          "kind": {
+            "name": "Art",
+            "state": {
+              "tracker": "Tracker",
+              "resident": "Bewohner",
+              "door": "Türkontakt"
+            }
           }
         }
       }

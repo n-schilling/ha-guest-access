@@ -17,10 +17,19 @@ from homeassistant.util import dt as dt_util
 from .const import (
     EVENT_APPROVAL_CHANGED,
     EVENT_APPROVAL_EXPIRED,
+    EVENT_APPROVAL_STARTED,
     EVENT_ARRIVED,
     EVENT_ARRIVED_NOT_APPROVED,
     EVENT_LEFT,
+    EVENT_RESUMED,
+    EVENT_RETURNED,
     EVENT_TIME_UP,
+    EVENT_VISIT_ENDED,
+    REASON_APPROVAL_CHANGED,
+    REASON_AWAY,
+    REASON_DELETED,
+    REASON_LOCKED,
+    REASON_RESTART,
 )
 from .model import AccessData, Approval, ApprovalKind, Guest, Lock, MonthTotal, Presence, Visit
 
@@ -109,30 +118,75 @@ def month_key(moment: datetime) -> str:
     return dt_util.as_local(moment).strftime("%Y-%m")
 
 
-def _finish(data: AccessData, guest: Guest, presence: Presence, end: datetime) -> None:
-    """End the visit; log it, rounded, when the guest keeps a visit log."""
-    if guest.log_visits and presence.arrived is not None:
-        grid = data.settings.log_grid
-        start = _grid(presence.arrived, grid)
-        # A visit takes at least one step of the grid
-        minutes = max(round((end - presence.arrived) / grid), 1) * data.settings.log_grid_minutes
-        data.visits.append(Visit(guest.id, start, minutes))
-        totals = data.months.setdefault(guest.id, {})
-        month = month_key(start)
-        total = totals.get(month, MonthTotal())
-        totals[month] = MonthTotal(total.visits + 1, total.minutes + minutes)
+def _finish(
+    data: AccessData,
+    guest: Guest,
+    presence: Presence,
+    end: datetime,
+    reason: str,
+    *,
+    log: bool = True,
+) -> list[Raised]:
+    """End the visit; log it, rounded, when the guest keeps a visit log.
+
+    Raises `visit_ended` with the visit as it was, to the minute, whether or
+    not it went into the log.
+    """
+    raised = []
+    if presence.arrived is not None:
+        logged = log and guest.log_visits
+        if logged:
+            grid = data.settings.log_grid
+            start = _grid(presence.arrived, grid)
+            # A visit takes at least one step of the grid
+            minutes = (
+                max(round((end - presence.arrived) / grid), 1) * data.settings.log_grid_minutes
+            )
+            data.visits.append(Visit(guest.id, start, minutes))
+            totals = data.months.setdefault(guest.id, {})
+            month = month_key(start)
+            total = totals.get(month, MonthTotal())
+            totals[month] = MonthTotal(total.visits + 1, total.minutes + minutes)
+        raised.append(
+            Raised(
+                guest.id,
+                EVENT_VISIT_ENDED,
+                {
+                    "arrived": iso_seconds(presence.arrived),
+                    "ended": iso_seconds(end),
+                    "minutes": max(round((end - presence.arrived) / timedelta(minutes=1)), 0),
+                    "reason": reason,
+                    "logged": logged,
+                },
+            )
+        )
     presence.end_visit()
+    return raised
 
 
-def end_absent_visit(data: AccessData, guest: Guest, presence: Presence) -> None:
+def end_absent_visit(data: AccessData, guest: Guest, presence: Presence) -> list[Raised]:
     """End a visit whose guest is away within the grace time, where the guest left.
 
     For a change of the approval, which starts afresh: a return afterwards is a
     new visit, and the one before is logged as it was.
     """
+    raised = []
     if not presence.counting and presence.away_since is not None and presence.arrived is not None:
-        _finish(data, guest, presence, presence.away_since)
+        raised = _finish(data, guest, presence, presence.away_since, REASON_APPROVAL_CHANGED)
     presence.away_since = None
+    return raised
+
+
+def delete_guest(data: AccessData, guest: Guest, now: datetime) -> list[Raised]:
+    """What a guest's deletion ends: the guest leaves, a visit is over; nothing is logged."""
+    presence = data.presence_of(guest.id)
+    raised = []
+    if presence.counting or presence.resume_until is not None:
+        raised.append(_leave(guest, presence, now, REASON_DELETED))
+    raised.extend(
+        _finish(data, guest, presence, presence.away_since or now, REASON_DELETED, log=False)
+    )
+    return raised
 
 
 def prune_log(data: AccessData, now: datetime) -> None:
@@ -173,23 +227,54 @@ def last_month_minutes(data: AccessData, guest_id: str, now: datetime) -> int:
     )
 
 
-def _arrive(data: AccessData, guest: Guest, presence: Presence, now: datetime) -> Raised:
+def _arrive(data: AccessData, guest: Guest, presence: Presence, now: datetime) -> list[Raised]:
+    raised = []
     if presence.arrived is not None:
         # A visit whose grace time ran out unnoticed ends where the guest left
-        _finish(data, guest, presence, presence.away_since or now)
+        raised = _finish(data, guest, presence, presence.away_since or now, REASON_AWAY)
     presence.counting = True
     presence.arrived = now
     presence.visit_ends = None if guest.visit is None else now + guest.visit
-    return Raised(guest.id, EVENT_ARRIVED, {"visit_ends": iso_seconds(presence.visit_ends)})
+    raised.append(Raised(guest.id, EVENT_ARRIVED, {"visit_ends": iso_seconds(presence.visit_ends)}))
+    return raised
 
 
-def _leave(guest: Guest, presence: Presence, at: datetime) -> Raised:
+def _leave(guest: Guest, presence: Presence, at: datetime, reason: str) -> Raised:
     """The guest no longer counts; the visit is kept for a return within the grace time."""
     presence.counting = False
     presence.resume_until = None
     presence.restarted = None
     presence.away_since = at
-    return Raised(guest.id, EVENT_LEFT)
+    return Raised(guest.id, EVENT_LEFT, {"reason": reason})
+
+
+def _going_on(guest: Guest, presence: Presence, event_type: str) -> Raised:
+    """The same visit goes on: back within the grace time or after a restart."""
+    return Raised(guest.id, event_type, {"visit_ends": iso_seconds(presence.visit_ends)})
+
+
+def _approval_by_time(guest: Guest, presence: Presence, now: datetime) -> list[Raised]:
+    """Raise when the approval starts or stops letting the guest count by time.
+
+    Its end passing or a time window closing raises `approval_expired`, a
+    window opening `approval_started`, home or away. An administrator's change
+    is no change by time: the engine notes the new validity when it saves. A
+    guest who counts gets the expiry from the check while counting, once per
+    visit.
+    """
+    valid = guest.approval.valid(now)
+    before, presence.approval_valid = presence.approval_valid, valid
+    if before is None or before == valid or guest.approval.kind is ApprovalKind.OFF:
+        return []
+    data = {**guest.approval.as_dict(), "counting": presence.counting}
+    if valid:
+        return [Raised(guest.id, EVENT_APPROVAL_STARTED, data)]
+    if presence.counting:
+        return []
+    if presence.arrived is not None:
+        # A visit in its grace time or waiting to resume: raised for this visit
+        presence.approval_expired = True
+    return [Raised(guest.id, EVENT_APPROVAL_EXPIRED, data)]
 
 
 def _check_counting(guest: Guest, presence: Presence, now: datetime) -> list[Raised]:
@@ -203,7 +288,9 @@ def _check_counting(guest: Guest, presence: Presence, now: datetime) -> list[Rai
     valid = guest.approval.valid(now)
     if not valid and not presence.approval_expired:
         presence.approval_expired = True
-        raised.append(Raised(guest.id, EVENT_APPROVAL_EXPIRED, guest.approval.as_dict()))
+        raised.append(
+            Raised(guest.id, EVENT_APPROVAL_EXPIRED, {**guest.approval.as_dict(), "counting": True})
+        )
     elif valid:
         # The time window opened again: the next close is a new expiry
         presence.approval_expired = False
@@ -215,6 +302,7 @@ def _evaluate_guest(
 ) -> list[Raised]:
     """Apply the rules to one guest; seen: a tracker reports where the guest is."""
     presence = data.presence_of(guest.id)
+    raised = _approval_by_time(guest, presence, now)
     locked = guest.approval.kind is ApprovalKind.OFF
     if not home and seen:
         # Known to be away: coming home again is a new arrival. Trackers that say
@@ -223,22 +311,25 @@ def _evaluate_guest(
     if presence.counting:
         if locked:
             # Locked by an administrator: no longer counts, wherever the guest is
-            _finish(data, guest, presence, now)
+            raised.append(_leave(guest, presence, now, REASON_LOCKED))
+            raised.extend(_finish(data, guest, presence, now, REASON_LOCKED))
             presence.away_since = None
             # Still home: the change of the approval said so, this is no arrival
             presence.unapproved = home
-            return []
+            return raised
         if not home:
-            return [_leave(guest, presence, now)]
-        return _check_counting(guest, presence, now)
+            return [*raised, _leave(guest, presence, now, REASON_AWAY)]
+        return [*raised, *_check_counting(guest, presence, now)]
     if locked and (presence.resume_until is not None or presence.away_since is not None):
         # Locked while away or waiting to resume: the visit is over, the rooms lock
         left = presence.away_since
         if left is None and presence.resume_until is not None:
             left = _restarted(data, presence)
+            # Waiting to resume, no left yet: the lock ends the visit here
+            raised.append(_leave(guest, presence, left, REASON_LOCKED))
             # Home before the restart and locked since: still home is no arrival
             presence.unapproved = home
-        _finish(data, guest, presence, left or now)
+        raised.extend(_finish(data, guest, presence, left or now, REASON_LOCKED))
         presence.away_since = None
     resuming = presence.resume_until is not None and now < presence.resume_until
     if home and resuming:
@@ -246,7 +337,8 @@ def _evaluate_guest(
         presence.counting = True
         presence.resume_until = None
         presence.restarted = None
-        return _check_counting(guest, presence, now)
+        raised.append(_going_on(guest, presence, EVENT_RESUMED))
+        return [*raised, *_check_counting(guest, presence, now)]
     in_grace = (
         presence.away_since is not None
         and now < presence.away_since + guest.grace
@@ -258,22 +350,23 @@ def _evaluate_guest(
             # Back within the grace time: the same visit goes on, its end stays
             presence.counting = True
             presence.away_since = None
-            return _check_counting(guest, presence, now)
-        arrived = _arrive(data, guest, presence, now)
+            raised.append(_going_on(guest, presence, EVENT_RETURNED))
+            return [*raised, *_check_counting(guest, presence, now)]
+        raised.extend(_arrive(data, guest, presence, now))
         presence.away_since = None
-        return [arrived, *_check_counting(guest, presence, now)]
-    raised = []
+        return [*raised, *_check_counting(guest, presence, now)]
     if presence.resume_until is not None and not resuming:
         # Not back after a restart: the guest left in the meantime, at the
         # latest when Home Assistant started; the grace time counts from there
-        raised.append(_leave(guest, presence, _restarted(data, presence)))
+        raised.append(_leave(guest, presence, _restarted(data, presence), REASON_RESTART))
     if presence.away_since is not None and now >= presence.away_since + guest.grace:
         # Away longer than the grace time: the visit is over, it ended on leaving
-        _finish(data, guest, presence, presence.away_since)
+        raised.extend(_finish(data, guest, presence, presence.away_since, REASON_AWAY))
         presence.away_since = None
         if guest.approval.kind is ApprovalKind.ONCE:
             # One visit, and it is over
             data.guests[guest.id] = replace(guest, approval=Approval())
+            presence.approval_valid = False
             raised.append(
                 Raised(
                     guest.id,
