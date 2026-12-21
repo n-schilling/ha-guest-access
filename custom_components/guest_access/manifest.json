@@ -8,6 +8,9 @@
     "panel_custom",
     "person"
   ],
+  "categories": [
+    "presence_location"
+  ],
   "codeowners": [
     "@n-schilling"
   ],
