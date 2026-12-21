@@ -225,7 +225,6 @@ if (!customElements.get("guest-access-panel")) {
       guestCount: "{n} guests",
       next: "Continue",
       about: "Guest Access {version}",
-      aboutCommit: "Guest Access {version} · commit {commit}",
       asOf: "As of {time}",
       refresh: "Refresh",
       integration: "Integration in Home Assistant",
@@ -368,7 +367,6 @@ if (!customElements.get("guest-access-panel")) {
       guestCount: "{n} Gäste",
       next: "Weiter",
       about: "Guest Access {version}",
-      aboutCommit: "Guest Access {version} · Commit {commit}",
       asOf: "Stand {time}",
       refresh: "Aktualisieren",
       integration: "Integration in Home Assistant",
@@ -1291,9 +1289,7 @@ if (!customElements.get("guest-access-panel")) {
       }).join("");
       const actions = next ? this._btn("go", this._t("next"), { kind: "filled", data: ` id="next" data-key="${esc(next[0])}"` }) : "";
       const about = data.about;
-      const line = about?.version
-        ? this._t(about.commit ? "aboutCommit" : "about", { version: about.version, commit: about.commit || "" })
-        : "";
+      const line = about?.version ? this._t("about", { version: about.version }) : "";
       return this._card(this._t("setupTitle"), items, { cls: "list", help: this._t("setupHelp"), actions }) +
         `<div class="about">${esc(line)}</div>`;
     }

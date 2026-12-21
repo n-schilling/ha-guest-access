@@ -6,7 +6,6 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
 import logging
-from pathlib import Path
 from typing import Any
 import uuid
 
@@ -43,7 +42,6 @@ from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 
 from .const import (
-    BUILD_FILE,
     CHANNEL_REACHABILITY,
     CHANNEL_ROOM_LOCK,
     CHANNEL_ROOM_VIOLATION,
@@ -160,8 +158,8 @@ class GuestEngine:
         self._trigger: Context | None = None
         # Doors of locked rooms that opened in this lock and are not closed yet: (area, door)
         self._violations: set[tuple[str, str]] = set()
-        # Shown on the page: the version and the commit it was deployed from
-        self.about: dict[str, str | None] = {"version": None, "commit": None}
+        # Shown on the page: the version of the integration
+        self.about: dict[str, str | None] = {"version": None}
         # Entity names in the language of Home Assistant, for the IDs of new entities
         self._entity_names: dict[str, str] = {}
         # Photos of the integration deleted elsewhere in this run: a page opened
@@ -185,8 +183,7 @@ class GuestEngine:
             self.hass, self.hass.config.language, "entity", {DOMAIN}
         )
         integration = await async_get_integration(self.hass, DOMAIN)
-        commit = await self.hass.async_add_executor_job(_read_commit)
-        self.about = {"version": str(integration.version), "commit": commit}
+        self.about = {"version": str(integration.version)}
         prepare_restart(self.data, dt_util.utcnow())
         self._evaluate()
 
@@ -976,11 +973,3 @@ def _next_month(now: datetime) -> datetime:
     return dt_util.as_utc(
         local.replace(year=year, month=month, day=1, hour=0, minute=0, second=0, microsecond=0)
     )
-
-
-def _read_commit() -> str | None:
-    """The commit the integration was deployed from, written by the deploy script."""
-    try:
-        return (Path(__file__).parent / BUILD_FILE).read_text(encoding="utf-8").strip() or None
-    except OSError:
-        return None

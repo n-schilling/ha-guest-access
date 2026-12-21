@@ -45,8 +45,6 @@ PICTURE_CHECK_INTERVAL: Final = timedelta(hours=1)
 PICTURE_MAX_EDGE: Final = 1024
 # Larger images are refused before they are decoded; any phone photo is smaller
 PICTURE_MAX_PIXELS: Final = 40_000_000
-# Written by scripts/deploy.sh: the commit the deployed files come from
-BUILD_FILE: Final = "BUILD"
 
 # Every event of Guest Access also goes to the event bus with its details, in the
 # context of the event entity's state; logbook.py describes it on the activity page

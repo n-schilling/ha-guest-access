@@ -350,17 +350,7 @@ class Instance:
         shutil.copytree(
             INTEGRATION,
             self.config / "custom_components" / "guest_access",
-            ignore=shutil.ignore_patterns("__pycache__", "BUILD"),
-        )
-        commit = subprocess.run(
-            ["git", "rev-parse", "--short=12", "HEAD"],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        ).stdout.strip()
-        (self.config / "custom_components" / "guest_access" / "BUILD").write_text(
-            commit or "panel-check"
+            ignore=shutil.ignore_patterns("__pycache__"),
         )
         (self.config / "configuration.yaml").write_text(_configuration(self.port))
         log = (self.directory / "hass.log").open("wb")
@@ -1231,7 +1221,7 @@ async def check_page(
         )
         expect(labels == ["done"] * 3, f"the state of the steps without text: {labels}")
         about = (await page.locator(f"{PANEL} .about").inner_text()).strip()
-        expect(about.startswith(f"Guest Access {VERSION}") and "commit" in about, about)
+        expect(about == f"Guest Access {VERSION}", about)
         await _goto(page, instance, "guests/list")
         expect(await page.locator(f"{PANEL} .about").count() == 0, "the version on the list")
         await _goto(page, instance, "setup/overview")
