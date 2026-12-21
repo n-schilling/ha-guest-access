@@ -1,4 +1,4 @@
-# Integration quality scale, checked against the rules of Home Assistant 2026.11.
+# Integration quality scale, checked against the rules of Home Assistant 2026.12.
 # hassfest only validates this file for core integrations; it documents the
 # state of this custom integration rule by rule, and tests/test_quality_scale.py
 # fails while a rule is missing or not done.
@@ -59,7 +59,7 @@ rules:
     comment: The config flow asks for nothing.
   entity-unavailable:
     status: done
-    comment: A guest's entities are unavailable while the guest is gone.
+    comment: A guest's entities are available only while the guest exists.
   integration-owner: done
   log-when-unavailable:
     status: exempt
@@ -70,7 +70,7 @@ rules:
     comment: No credentials.
   test-coverage:
     status: done
-    comment: CI fails below 95 %.
+    comment: CI fails below 99 %.
 
   # Gold
   devices:

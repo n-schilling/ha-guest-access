@@ -87,6 +87,9 @@
           "visit_ends": {
             "name": "Visit ends"
           },
+          "trackers": {
+            "name": "Trackers home"
+          },
           "kind": {
             "name": "Approval",
             "state": {
@@ -165,6 +168,9 @@
           },
           "visit_ends": {
             "name": "Visit ends"
+          },
+          "trackers": {
+            "name": "Trackers home"
           },
           "kind": {
             "name": "Approval",
@@ -350,7 +356,7 @@
     },
     "missing_area": {
       "title": "Lockable room is missing",
-      "description": "The area `{area}` with the door contact `{entity}` no longer exists, so the room cannot be locked. Remove it or choose another area on the Guest Access page."
+      "description": "The area `{area}` with its door contacts (`{entity}`) no longer exists, so the room cannot be locked. Remove it or choose another area on the Guest Access page."
     }
   }
 }

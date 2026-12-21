@@ -229,10 +229,10 @@ On the page, area "Setup", pages Residents, Rooms and Timings:
 |---|---|---|
 | Residents | none | `person` entities; the room lock applies while none of them is home |
 | Lockable rooms | none | areas, each with one or more door contacts |
-| Resume time | 10 min | after a restart, how long a guest who counted may take to be seen again and continue the visit |
-| Grid of the visit log | 15 min | start and length of a logged visit are rounded to it |
-| Keep single visits | 90 days | then a visit is deleted, its monthly total stays |
-| Keep monthly totals | 13 months | then the total is deleted; "<guest> hours last month" needs at least 2 |
+| Resume time | 10 min (1–60) | after a restart, how long a guest who counted may take to be seen again and continue the visit |
+| Grid of the visit log | 15 min (1–60) | start and length of a logged visit are rounded to it |
+| Keep single visits | 90 days (1–3650) | then a visit is deleted, its monthly total stays |
+| Keep monthly totals | 13 months (1–120) | then the total is deleted; "<guest> hours last month" needs at least 2 |
 
 ### Privacy
 
@@ -261,7 +261,7 @@ Guest Access stores only the profiles with their notes, the visit in progress, f
 
 ### Diagnostics
 
-**Settings → Devices & services → Guest Access → ⋮ → Download diagnostics** gives the settings, every guest with status, approval, rooms and visit state, whether it has a photo and a note (not what they show or say), the state of each tracker, resident and door, and the open repair kinds. Names, entity IDs and areas are replaced by placeholders (Guest 1, Room 1), times by minutes from now and the visit log by its size, so the file can be attached to an issue as it is.
+**Settings → Devices & services → Guest Access → ⋮ → Download diagnostics** gives the version, the settings, whether the room lock runs and which rooms stay free because a door was open at its start, every guest with status, approval, rooms and visit state, whether it has a photo and a note (not what they show or say), the state of each tracker, resident and door, and the open repair kinds. Names, entity IDs and areas are replaced by placeholders (Guest 1, Room 1), a zone a tracker or resident is in by `zone`, times by minutes from now and the visit log by its size, so the file can be attached to an issue as it is.
 
 ### Repairs
 
@@ -301,7 +301,7 @@ The welcome, while only guests are home:
 
 <img src="docs/screenshots/card-guest.png" alt="The card as a welcome: the guests by name, the visit end, rooms that are open and rooms to keep closed" width="500">
 
-Every part can be switched on or off, in the card's editor or in YAML:
+Every part can be switched on or off, in the card's editor or in YAML. The card's texts follow the language of the user's profile (English or German); the defaults below are the English ones:
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -516,7 +516,7 @@ For administrators only; the page uses them, and so can a script with an adminis
 | `guest_access/delete_guest` | `guest_id`; removes the guest with its device and visit log |
 | `guest_access/delete_visits` | `guest_id`; deletes the guest's visit log |
 | `guest_access/visit_log` | `guest_id`; returns the guest's visit log: `visits` (newest first, each with `start` and `minutes`), `months` (per local month `YYYY-MM`: `visits`, `minutes`) and `this_month` (the current local month) |
-| `guest_access/save_settings` | `residents`, `rooms` (`area_id`, `doors`: one or more entity IDs), optionally `resume_minutes`, `log_grid_minutes`, `log_keep_days`, `log_keep_months` |
+| `guest_access/save_settings` | `residents`, `rooms` (`area_id`, `doors`: one or more entity IDs), optionally `resume_minutes` (1–60), `log_grid_minutes` (1–60), `log_keep_days` (1–3650), `log_keep_months` (1–120); left out, they keep their value |
 
 ### Activity page
 
@@ -528,7 +528,7 @@ Every event also goes to the event bus as `guest_access_activity`, with `type` (
 
 ### Store
 
-`.storage/guest_access`, version 1, holds the settings, the guests, their runtime state, the room lock, the visit log and the IDs of the guests' photos. A new version, also a minor one, comes with a migration from the one before; Home Assistant backups include the file.
+`.storage/guest_access`, version 1.2, holds the settings, the guests, their runtime state, the room lock, the visit log and the IDs of the guests' photos. A new version, also a minor one, comes with a migration from the one before; Home Assistant backups include the file.
 
 ## Installation
 
@@ -565,7 +565,7 @@ Without the Marketplace, by copying the files yourself. Home Assistant then does
 
 ### Removal
 
-**Settings → Devices & services → Guest Access → ⋮ → Delete** removes the guests, their devices and entities, the visit log, the page and the card's dashboard resource. Then remove the integration in the Marketplace and restart. After a fully manual installation, delete the folder `custom_components/guest_access` instead and restart.
+**Settings → Devices & services → Guest Access → ⋮ → Delete** removes the guests, their devices and entities, their photos, the visit log, the page and the card's dashboard resource. Then remove the integration in the Marketplace and restart. After a fully manual installation, delete the folder `custom_components/guest_access` instead and restart.
 
 ## Development
 
@@ -575,7 +575,7 @@ uv venv --python 3.14 && uv pip install -r requirements_test.txt \
 scripts/check.sh
 ```
 
-`scripts/check.sh` runs what CI runs: ruff, the changelog and translation checks, mypy, the tests with their coverage threshold, the page checks and hassfest in Docker. The page check is not part of CI: run `scripts/check.sh` before a release that changes the page.
+`scripts/check.sh` runs what CI runs: ruff, the changelog, link and translation checks (every language has every text), mypy, the tests with their coverage threshold, the page checks and hassfest in Docker. The page check is not part of CI: run `scripts/check.sh` before a release that changes the page.
 
 The page checks start a throwaway Home Assistant with made-up guests, reachable from this machine only, drive the page in a headless browser (the card for a user without administrator rights in its sizes and as a welcome, Home Assistant's frame with its areas and tabs on every page, the addresses with their query, the setup overview, settings rows with their (i) and the save button, rooms with several door contacts, list, guest views, visit log, lock, rename, photo and note, errors, numbers in German, phone width, dark mode, no page for non-administrators) and stop Home Assistant again. They need their own environment:
 

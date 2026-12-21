@@ -87,6 +87,9 @@
           "visit_ends": {
             "name": "Besuchsende"
           },
+          "trackers": {
+            "name": "Tracker zu Hause"
+          },
           "kind": {
             "name": "Freigabe",
             "state": {
@@ -165,6 +168,9 @@
           },
           "visit_ends": {
             "name": "Besuchsende"
+          },
+          "trackers": {
+            "name": "Tracker zu Hause"
           },
           "kind": {
             "name": "Freigabe",
@@ -350,7 +356,7 @@
     },
     "missing_area": {
       "title": "Sperrbarer Raum fehlt",
-      "description": "Den Bereich `{area}` mit dem Türkontakt `{entity}` gibt es nicht mehr, der Raum lässt sich nicht sperren. Entferne ihn auf der Seite Guest Access oder wähle einen anderen Bereich."
+      "description": "Den Bereich `{area}` mit seinen Türkontakten (`{entity}`) gibt es nicht mehr, der Raum lässt sich nicht sperren. Entferne ihn auf der Seite Guest Access oder wähle einen anderen Bereich."
     }
   }
 }

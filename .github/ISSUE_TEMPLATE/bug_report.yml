@@ -13,8 +13,8 @@ body:
     id: version
     attributes:
       label: Integration version
-      description: At the bottom of the Guest Access page.
-      placeholder: e.g. 0.2.0
+      description: On the Guest Access page under Setup → Overview, at the bottom.
+      placeholder: e.g. 0.11.1
     validations:
       required: true
   - type: input
@@ -29,5 +29,5 @@ body:
     id: diagnostics
     attributes:
       label: Diagnostics or log
-      description: Download the diagnostics from the integration's page; they hold no names, entities or areas. Copied log lines can contain names of guests and entities, please check them before posting.
+      description: Download the diagnostics under Settings → Devices & services → Guest Access → ⋮ → Download diagnostics; they hold no names, entities or areas. Copied log lines can contain names of guests and entities, please check them before posting.
       render: text

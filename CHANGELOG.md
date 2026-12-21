@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.11.1] - 2026-12-21
 
+### Fixed
+
+- The repair issue of a missing lockable room names all its door contacts in its text, not one
+- The data `trackers` of the activity events has a name on the entities, in English and German
+
 ### Removed
 
 - The commit next to the version under Setup → Overview: the page shows the version only
