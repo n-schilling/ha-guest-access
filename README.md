@@ -580,7 +580,8 @@ scripts/check.sh
 The page checks start a throwaway Home Assistant with made-up guests, reachable from this machine only, drive the page in a headless browser (the card for a user without administrator rights in its sizes and as a welcome, Home Assistant's frame with its areas and tabs on every page, the addresses with their query, the setup overview, settings rows with their (i) and the save button, rooms with several door contacts, list, guest views, visit log, lock, rename, photo and note, errors, numbers in German, phone width, dark mode, no page for non-administrators) and stop Home Assistant again. They need their own environment:
 
 ```bash
-uv venv --python 3.14 .venv-panel && uv pip install --python .venv-panel/bin/python -r requirements_panel.txt
+uv venv --python 3.14 .venv-panel && uv pip install --python .venv-panel/bin/python -r requirements_panel.txt \
+  -c "https://raw.githubusercontent.com/home-assistant/core/$(sed -n 's/^homeassistant==//p' requirements_panel.txt)/homeassistant/package_constraints.txt"
 ```
 
 They use an installed Google Chrome, otherwise Playwright's Chromium (`.venv-panel/bin/python -m playwright install chromium`). `--only <text>` runs just the checks whose name contains that text. The pictures in this README come from the same run:
