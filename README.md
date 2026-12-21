@@ -275,7 +275,7 @@ A sidebar page for administrators only, in the language of the user's profile (E
 |---|---|---|---|
 | Guests | Guests | `/guest-access/guests/list` | the guests with photo and state, a "lock" button that sets the approval to `off` after asking, "Add guest", and the room lock in one line |
 | | a guest | `…/guests/list?key=<guest>` (new: `?key=new`), view `&view=details\|approval\|rooms\|log` | a subpage with back arrow and the guest's name; views Guest (name, trackers, photo and note), Approval (kind, end, grace time, time windows), Rooms and time, Visit log |
-| Setup | Overview | `/guest-access/setup/overview` | the steps (residents, lockable rooms, guests) with their state, "Continue" to the first open one, the version and, when deployed with `scripts/deploy.sh`, the commit |
+| Setup | Overview | `/guest-access/setup/overview` | the steps (residents, lockable rooms, guests) with their state, "Continue" to the first open one, and the version |
 | | Residents, Rooms, Timings | `/guest-access/setup/residents`, `…/rooms`, `…/timings` | the settings |
 
 Settings are rows with their explanation behind an (i); one save button shows at the bottom right while something differs from what is saved, on a guest as on the setup pages. Numbers follow the number format of the profile, and a number field takes a point or a comma. An error reads one line by its kind, Home Assistant's message behind the (i). Opened without an address the page shows the guests, or the setup overview while nothing is set up.
@@ -591,14 +591,6 @@ They use an installed Google Chrome, otherwise Playwright's Chromium (`.venv-pan
 ```
 
 Releases: CI runs on `dev`; once it is green, push that commit to `main`. CI does not run again there: the release workflow checks that CI passed for the commit, then tags the version from `manifest.json` and publishes a GitHub release with its CHANGELOG section; the Marketplace offers it as an update.
-
-For testing on a Home Assistant OS host before a release (copies the files, writes the deployed commit for the page and restarts Home Assistant):
-
-```bash
-scripts/deploy.sh <ssh-host>
-```
-
-The page shows the version and that commit at the bottom; `-dirty` marks files that differ from it.
 
 ## License
 
