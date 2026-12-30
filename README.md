@@ -335,21 +335,48 @@ group:
       - binary_sensor.guest_access_guests_home
 ```
 
-A notification when a guest's time is up while the guest is still there:
+A notification when a guest's time is up while the guest is still there, cleared once the guest has left or got more time:
 
 ```yaml
 automation:
   - alias: Guest time up
     triggers:
-      - trigger: event.received
-        target:
-          entity_id: event.guest_anna_activity
-        options:
-          event_type: [time_up]
+      - trigger: state
+        entity_id: sensor.guest_anna_status
+        to:
+          - time_up
+          - counting
+          - not_approved
+          - away
+          - inactive
+      - trigger: homeassistant
+        event: start
     actions:
-      - action: notify.mobile_app_sams_phone
-        data:
-          message: "Anna's visit time is up."
+      - choose:
+          - conditions:
+              - condition: state
+                entity_id: sensor.guest_anna_status
+                state: time_up
+            sequence:
+              - action: notify.mobile_app_sams_phone
+                data:
+                  message: "Anna's visit time is up."
+                  data:
+                    tag: guest-anna-time-up
+          - conditions:
+              - condition: state
+                entity_id: sensor.guest_anna_status
+                state:
+                  - counting
+                  - not_approved
+                  - away
+                  - inactive
+            sequence:
+              - action: notify.mobile_app_sams_phone
+                data:
+                  message: clear_notification
+                  data:
+                    tag: guest-anna-time-up
 ```
 
 A light for whichever guest arrives, also for guests added later:
@@ -370,6 +397,9 @@ automation:
       - action: notify.mobile_app_sams_phone
         data:
           message: "{{ trigger.to_state.attributes.guest }} has arrived."
+          data:
+            # The next arrival of this guest replaces the message
+            tag: "guest-arrived-{{ trigger.to_state.attributes.guest_id }}"
 ```
 
 A door code that works only while the cleaner is welcome, home or not yet (and the same with `"off"` and `switch.turn_off` to take it away):
@@ -402,23 +432,56 @@ automation:
           entity_id: switch.tv_plug
 ```
 
-A room violation, with the room and the guests who count:
+A room violation, with the room and the guests who count, cleared once the door is closed or the room lock ends:
 
 ```yaml
 automation:
   - alias: Guest opened a locked room
+    mode: queued
     triggers:
       - trigger: event.received
         target:
           entity_id: event.guest_access_room_violation
         options:
           event_type: [opened]
+        id: opened
+      - trigger: state
+        entity_id: &doors
+          - binary_sensor.study_door
+          - binary_sensor.bedroom_door
+        to: "off"
+      # The room lock ends
+      - trigger: state
+        entity_id: binary_sensor.guest_access_only_guests_home
+        from: "on"
+        to: "off"
+        id: lock_ended
+      - trigger: homeassistant
+        event: start
     actions:
-      - action: notify.mobile_app_sams_phone
-        data:
-          message: >-
-            {{ trigger.to_state.attributes.guests | join(', ') }} opened
-            {{ trigger.to_state.attributes.area }}.
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: opened
+            sequence:
+              - action: notify.mobile_app_sams_phone
+                data:
+                  message: >-
+                    {{ trigger.to_state.attributes.guests | join(', ') }} opened
+                    {{ trigger.to_state.attributes.area }}.
+                  data:
+                    tag: "{{ trigger.to_state.attributes.door }}"
+        default:
+          - repeat:
+              for_each: *doors
+              sequence:
+                - if: "{{ trigger.id == 'lock_ended' or is_state(repeat.item, 'off') }}"
+                  then:
+                    - action: notify.mobile_app_sams_phone
+                      data:
+                        message: clear_notification
+                        data:
+                          tag: "{{ repeat.item }}"
 ```
 
 ## Known limitations

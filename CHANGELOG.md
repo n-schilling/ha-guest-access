@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the versions
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- The example automations in the README clear their notifications once the reason is over: the guest's time runs again or the guest has left, the door is closed or the room is no longer locked. A message about an arrival replaces the guest's last one.
+
 ## [0.11.1] - 2026-12-21
 
 ### Fixed
